@@ -24,7 +24,7 @@ func TestUnhandledNodeTypes(t *testing.T) {
 			name:    "array indexing",
 			query:   "SELECT arr[1] FROM table1",
 			wantErr: false,
-			hasTodo: true, // IndexOperation not handled yet
+			hasTodo: false, // ArrayAccess now handled via convertArrayAccess
 		},
 		{
 			name:    "array literal",

@@ -1,13 +1,13 @@
 package clickhouse
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"io"
 	"regexp"
 	"strings"
 
-	chparser "github.com/AfterShip/clickhouse-sql-parser/parser"
+	chparser "github.com/sqlc-dev/doubleclick/parser"
 
 	"github.com/sqlc-dev/sqlc/internal/source"
 	"github.com/sqlc-dev/sqlc/internal/sql/ast"
@@ -59,8 +59,7 @@ func (p *Parser) Parse(r io.Reader) ([]ast.Statement, error) {
 	// Preprocess to replace named parameter syntax with valid ClickHouse syntax
 	processedSQL := preprocessNamedParameters(originalSQL)
 
-	chp := chparser.NewParser(processedSQL)
-	stmtNodes, err := chp.ParseStmts()
+	stmtNodes, err := chparser.Parse(context.TODO(), strings.NewReader(processedSQL))
 	if err != nil {
 		return nil, normalizeErr(err)
 	}
@@ -100,7 +99,7 @@ func (p *Parser) Parse(r io.Reader) ([]ast.Statement, error) {
 		} else {
 			// No name comments, or mismatch (schema file or mixed)
 			// Use the parser's positions, but try to find better boundaries
-			processedStmtPos := int(stmtNodes[i].Pos())
+			processedStmtPos := int(stmtNodes[i].Pos().Offset)
 			if processedStmtPos > 0 {
 				processedStmtPos -= 1
 			}
@@ -109,7 +108,7 @@ func (p *Parser) Parse(r io.Reader) ([]ast.Statement, error) {
 			statementStart = findStatementStart(originalSQL, originalStmtPos)
 
 			if i+1 < len(stmtNodes) {
-				nextProcessedStmtPos := int(stmtNodes[i+1].Pos())
+				nextProcessedStmtPos := int(stmtNodes[i+1].Pos().Offset)
 				if nextProcessedStmtPos > 0 {
 					nextProcessedStmtPos -= 1
 				}
@@ -264,7 +263,7 @@ func normalizeErr(err error) error {
 	// ClickHouse parser may provide better error information in future versions
 	return &sqlerr.Error{
 		Message: "syntax error",
-		Err:     errors.New(err.Error()),
+		Err:     fmt.Errorf("%T: %w", err, err),
 		Line:    1,
 		Column:  1,
 	}

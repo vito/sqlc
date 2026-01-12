@@ -2253,3 +2253,208 @@ func TestCatalogIsolationBetweenQueries(t *testing.T) {
 
 	t.Log("✓ Catalog isolation verified: functions registered during parsing don't affect original catalog")
 }
+
+func TestParseMaterializedView(t *testing.T) {
+	tests := []struct {
+		name         string
+		sql          string
+		wantViewName string
+		wantCols     int
+		wantColNames []string
+	}{
+		{
+			name: "materialized view with explicit columns",
+			sql: `CREATE MATERIALIZED VIEW my_view (
+    id UInt64,
+    name String,
+    cnt UInt64
+)
+ENGINE = MergeTree()
+ORDER BY id
+AS SELECT id, name, count() as cnt FROM users GROUP BY id, name`,
+			wantViewName: "my_view",
+			wantCols:     3,
+			wantColNames: []string{"id", "name", "cnt"},
+		},
+		{
+			name: "materialized view without explicit columns",
+			sql: `CREATE MATERIALIZED VIEW events_mv
+ENGINE = MergeTree()
+ORDER BY timestamp
+AS SELECT * FROM events`,
+			wantViewName: "events_mv",
+			wantCols:     0,
+		},
+		{
+			name: "materialized view with database prefix",
+			sql: `CREATE MATERIALIZED VIEW mydb.my_view (
+    id UInt64
+)
+ENGINE = MergeTree()
+ORDER BY id
+AS SELECT id FROM users`,
+			wantViewName: "my_view",
+			wantCols:     1,
+			wantColNames: []string{"id"},
+		},
+		{
+			name: "materialized view if not exists",
+			sql: `CREATE MATERIALIZED VIEW IF NOT EXISTS my_view (
+    id UInt64
+)
+ENGINE = MergeTree()
+ORDER BY id
+AS SELECT id FROM users`,
+			wantViewName: "my_view",
+			wantCols:     1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewParser()
+			stmts, err := p.Parse(strings.NewReader(tt.sql))
+			if err != nil {
+				t.Fatalf("Parse failed: %v", err)
+			}
+
+			if len(stmts) != 1 {
+				t.Fatalf("Expected 1 statement, got %d", len(stmts))
+			}
+
+			stmt := stmts[0]
+			if stmt.Raw == nil || stmt.Raw.Stmt == nil {
+				t.Fatal("Statement or Raw.Stmt is nil")
+			}
+
+			createStmt, ok := stmt.Raw.Stmt.(*ast.CreateTableStmt)
+			if !ok {
+				t.Fatalf("Expected CreateTableStmt for materialized view, got %T", stmt.Raw.Stmt)
+			}
+
+			if createStmt.Name == nil {
+				t.Fatal("View name is missing")
+			}
+
+			if createStmt.Name.Name != tt.wantViewName {
+				t.Errorf("Expected view name '%s', got '%s'", tt.wantViewName, createStmt.Name.Name)
+			}
+
+			if len(createStmt.Cols) != tt.wantCols {
+				t.Errorf("Expected %d columns, got %d", tt.wantCols, len(createStmt.Cols))
+			}
+
+			for i, wantName := range tt.wantColNames {
+				if i >= len(createStmt.Cols) {
+					break
+				}
+				if createStmt.Cols[i].Colname != wantName {
+					t.Errorf("Column %d: expected name '%s', got '%s'", i, wantName, createStmt.Cols[i].Colname)
+				}
+			}
+		})
+	}
+}
+
+func TestNamedParameterDeduplication(t *testing.T) {
+	tests := []struct {
+		name           string
+		sql            string
+		wantParamCount int
+		wantNumbers    []int // expected param numbers in order of appearance
+	}{
+		{
+			name:           "same named param used twice",
+			sql:            "SELECT * FROM users WHERE id = {id:UInt64} AND id > {id:UInt64}",
+			wantParamCount: 1,
+			wantNumbers:    []int{1, 1},
+		},
+		{
+			name:           "two different named params",
+			sql:            "SELECT * FROM users WHERE id = {id:UInt64} AND name = {name:String}",
+			wantParamCount: 2,
+			wantNumbers:    []int{1, 2},
+		},
+		{
+			name:           "three params with reuse",
+			sql:            "SELECT * FROM users WHERE id = {id:UInt64} AND name = {name:String} AND id < {id:UInt64}",
+			wantParamCount: 2,
+			wantNumbers:    []int{1, 2, 1},
+		},
+		{
+			name:           "same param three times",
+			sql:            "SELECT * FROM t WHERE a = {x:Int32} OR b = {x:Int32} OR c = {x:Int32}",
+			wantParamCount: 1,
+			wantNumbers:    []int{1, 1, 1},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewParser()
+			stmts, err := p.Parse(strings.NewReader(tt.sql))
+			if err != nil {
+				t.Fatalf("Parse failed: %v", err)
+			}
+
+			if len(stmts) != 1 {
+				t.Fatalf("Expected 1 statement, got %d", len(stmts))
+			}
+
+			// Collect all ParamRef nodes
+			var params []*ast.ParamRef
+			collectParams(stmts[0].Raw.Stmt, &params)
+
+			if len(params) != len(tt.wantNumbers) {
+				t.Fatalf("Expected %d params, got %d", len(tt.wantNumbers), len(params))
+			}
+
+			for i, wantNum := range tt.wantNumbers {
+				if params[i].Number != wantNum {
+					t.Errorf("Param %d: expected number %d, got %d", i, wantNum, params[i].Number)
+				}
+			}
+
+			// Check that the max param number matches expected count
+			maxNum := 0
+			for _, p := range params {
+				if p.Number > maxNum {
+					maxNum = p.Number
+				}
+			}
+			if maxNum != tt.wantParamCount {
+				t.Errorf("Expected max param number %d, got %d", tt.wantParamCount, maxNum)
+			}
+		})
+	}
+}
+
+func collectParams(node ast.Node, params *[]*ast.ParamRef) {
+	if node == nil {
+		return
+	}
+
+	switch n := node.(type) {
+	case *ast.ParamRef:
+		*params = append(*params, n)
+	case *ast.SelectStmt:
+		for _, col := range n.TargetList.Items {
+			collectParams(col, params)
+		}
+		collectParams(n.WhereClause, params)
+		collectParams(n.FromClause, params)
+	case *ast.ResTarget:
+		collectParams(n.Val, params)
+	case *ast.A_Expr:
+		collectParams(n.Lexpr, params)
+		collectParams(n.Rexpr, params)
+	case *ast.BoolExpr:
+		for _, arg := range n.Args.Items {
+			collectParams(arg, params)
+		}
+	case *ast.List:
+		for _, item := range n.Items {
+			collectParams(item, params)
+		}
+	}
+}

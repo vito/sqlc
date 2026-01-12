@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	chparser "github.com/AfterShip/clickhouse-sql-parser/parser"
+	chast "github.com/sqlc-dev/doubleclick/ast"
 
 	"github.com/sqlc-dev/sqlc/internal/debug"
 	"github.com/sqlc-dev/sqlc/internal/sql/ast"
@@ -14,11 +14,12 @@ import (
 
 type cc struct {
 	paramCount    int
+	paramNames    map[string]int // maps parameter names to their assigned numbers
 	subqueryCount int
 	catalog       interface{} // *catalog.Catalog - using interface{} to avoid circular imports
 }
 
-func todo(n chparser.Expr) *ast.TODO {
+func todo(n chast.Node) *ast.TODO {
 	if debug.Active {
 		log.Printf("clickhouse.convert: Unsupported AST node type %T\n", n)
 		log.Printf("clickhouse.convert: This node type may not be fully supported yet. Consider using different query syntax or filing an issue.\n")
@@ -179,14 +180,14 @@ func (c *cc) extractTypeFromColumnRef(colRef *ast.ColumnRef) string {
 	return ""
 }
 
-// convert converts a ClickHouse AST node to a sqlc AST node
-func (c *cc) convert(node chparser.Expr) ast.Node {
+// convert converts a ClickHouse AST statement to a sqlc AST node
+func (c *cc) convert(node chast.Statement) ast.Node {
 	if node == nil {
 		return nil
 	}
 
 	switch n := node.(type) {
-	case *chparser.SelectQuery:
+	case *chast.SelectQuery:
 		result := c.convertSelectQuery(n)
 		if debug.Active {
 			if stmt, ok := result.(*ast.SelectStmt); ok && stmt != nil && stmt.TargetList != nil {
@@ -195,101 +196,98 @@ func (c *cc) convert(node chparser.Expr) ast.Node {
 			}
 		}
 		return result
-	case *chparser.InsertStmt:
-		return c.convertInsertStmt(n)
-	case *chparser.AlterTable:
-		return c.convertAlterTable(n)
-	case *chparser.CreateTable:
-		return c.convertCreateTable(n)
-	case *chparser.CreateDatabase:
-		return c.convertCreateDatabase(n)
-	case *chparser.CreateView:
-		return c.convertCreateView(n)
-	case *chparser.CreateMaterializedView:
-		return c.convertCreateMaterializedView(n)
-	case *chparser.DropStmt:
-		return c.convertDropStmt(n)
-	case *chparser.OptimizeStmt:
-		return c.convertOptimizeStmt(n)
-	case *chparser.DescribeStmt:
-		return c.convertDescribeStmt(n)
-	case *chparser.ExplainStmt:
-		return c.convertExplainStmt(n)
-	case *chparser.ShowStmt:
-		return c.convertShowStmt(n)
-	case *chparser.TruncateTable:
-		return c.convertTruncateTable(n)
-
-	// Expression nodes
-	case *chparser.Ident:
-		return c.convertIdent(n)
-	case *chparser.Path:
-		return c.convertPath(n)
-	case *chparser.ColumnExpr:
-		return c.convertColumnExpr(n)
-	case *chparser.FunctionExpr:
-		return c.convertFunctionExpr(n)
-	case *chparser.BinaryOperation:
-		return c.convertBinaryOperation(n)
-	case *chparser.NumberLiteral:
-		return c.convertNumberLiteral(n)
-	case *chparser.StringLiteral:
-		return c.convertStringLiteral(n)
-	case *chparser.QueryParam:
-		return c.convertQueryParam(n)
-	case *chparser.NestedIdentifier:
-		return c.convertNestedIdentifier(n)
-	case *chparser.OrderExpr:
-		return c.convertOrderExpr(n)
-	case *chparser.PlaceHolder:
-		return c.convertPlaceHolder(n)
-	case *chparser.JoinTableExpr:
-		return c.convertJoinTableExpr(n)
-
-	// Additional expression nodes
-	case *chparser.CastExpr:
-		return c.convertCastExpr(n)
-	case *chparser.CaseExpr:
-		return c.convertCaseExpr(n)
-	case *chparser.WindowFunctionExpr:
-		return c.convertWindowFunctionExpr(n)
-	case *chparser.IsNullExpr:
-		return c.convertIsNullExpr(n)
-	case *chparser.IsNotNullExpr:
-		return c.convertIsNotNullExpr(n)
-	case *chparser.UnaryExpr:
-		return c.convertUnaryExpr(n)
-	case *chparser.MapLiteral:
-		return c.convertMapLiteral(n)
-	case *chparser.ParamExprList:
-		return c.convertParamExprList(n)
-	case *chparser.IndexOperation:
-		return c.convertIndexOperation(n)
-	case *chparser.ArrayParamList:
-		return c.convertArrayParamList(n)
-	case *chparser.TableFunctionExpr:
-		return c.convertTableFunctionExpr(n)
-	case *chparser.TernaryOperation:
-		return c.convertTernaryOperation(n)
-
-	case *chparser.UsingClause:
-		return c.convertUsingClause(n)
-
+	case *chast.SelectWithUnionQuery:
+		return c.convertSelectWithUnionQuery(n)
+	case *chast.InsertQuery:
+		return c.convertInsertQuery(n)
+	case *chast.CreateQuery:
+		return c.convertCreateQuery(n)
+	case *chast.AlterQuery:
+		return c.convertAlterQuery(n)
+	case *chast.DropQuery:
+		return c.convertDropQuery(n)
+	case *chast.TruncateQuery:
+		return c.convertTruncateQuery(n)
+	case *chast.OptimizeQuery:
+		return c.convertOptimizeQuery(n)
+	case *chast.DescribeQuery:
+		return c.convertDescribeQuery(n)
+	case *chast.ExplainQuery:
+		return c.convertExplainQuery(n)
+	case *chast.ShowQuery:
+		return c.convertShowQuery(n)
 	default:
-		// Return TODO for unsupported node types
 		return todo(n)
 	}
 }
 
-func (c *cc) convertSelectQuery(stmt *chparser.SelectQuery) ast.Node {
+// convertExpr converts a ClickHouse AST expression to a sqlc AST node
+func (c *cc) convertExpr(node chast.Expression) ast.Node {
+	if node == nil {
+		return nil
+	}
+
+	switch n := node.(type) {
+	case *chast.Identifier:
+		return c.convertIdentifier(n)
+	case *chast.Literal:
+		return c.convertLiteral(n)
+	case *chast.FunctionCall:
+		return c.convertFunctionCall(n)
+	case *chast.BinaryExpr:
+		return c.convertBinaryExpr(n)
+	case *chast.UnaryExpr:
+		return c.convertUnaryExpr(n)
+	case *chast.CastExpr:
+		return c.convertCastExpr(n)
+	case *chast.CaseExpr:
+		return c.convertCaseExpr(n)
+	case *chast.IsNullExpr:
+		return c.convertIsNullExpr(n)
+	case *chast.TernaryExpr:
+		return c.convertTernaryExpr(n)
+	case *chast.ArrayAccess:
+		return c.convertArrayAccess(n)
+	case *chast.Parameter:
+		return c.convertParameter(n)
+	case *chast.Subquery:
+		return c.convertSubquery(n)
+	case *chast.Asterisk:
+		return c.convertAsterisk(n)
+	case *chast.TableIdentifier:
+		return c.convertTableIdentifier(n)
+	case *chast.AliasedExpr:
+		return c.convertAliasedExpr(n)
+	case *chast.BetweenExpr:
+		return c.convertBetweenExpr(n)
+	case *chast.InExpr:
+		return c.convertInExpr(n)
+	case *chast.LikeExpr:
+		return c.convertLikeExpr(n)
+	case *chast.IntervalExpr:
+		return c.convertIntervalExpr(n)
+	case *chast.ExtractExpr:
+		return c.convertExtractExpr(n)
+	case *chast.Lambda:
+		return c.convertLambda(n)
+	case *chast.WithElement:
+		return c.convertWithElement(n)
+	case *chast.ColumnsMatcher:
+		return c.convertColumnsMatcher(n)
+	default:
+		return todo(n)
+	}
+}
+
+func (c *cc) convertSelectQuery(stmt *chast.SelectQuery) ast.Node {
 	selectStmt := &ast.SelectStmt{
-		TargetList:   c.convertSelectItems(stmt.SelectItems),
-		FromClause:   c.convertFromClause(stmt.From),
-		WhereClause:  c.convertWhereClause(stmt.Where),
-		GroupClause:  c.convertGroupByClause(stmt.GroupBy),
-		HavingClause: c.convertHavingClause(stmt.Having),
-		SortClause:   c.convertOrderByClause(stmt.OrderBy),
-		WithClause:   c.convertWithClause(stmt.With),
+		TargetList:   c.convertColumns(stmt.Columns),
+		FromClause:   c.convertTablesInSelectQuery(stmt.From),
+		WhereClause:  c.convertExpr(stmt.Where),
+		GroupClause:  c.convertExprList(stmt.GroupBy),
+		HavingClause: c.convertExpr(stmt.Having),
+		SortClause:   c.convertOrderByElements(stmt.OrderBy),
+		WithClause:   c.convertWithExprs(stmt.With),
 	}
 
 	// Handle ARRAY JOIN by integrating it into the FROM clause
@@ -298,242 +296,272 @@ func (c *cc) convertSelectQuery(stmt *chparser.SelectQuery) ast.Node {
 	}
 
 	// Handle DISTINCT
-	if stmt.HasDistinct {
+	if stmt.Distinct {
 		selectStmt.DistinctClause = &ast.List{Items: []ast.Node{}}
 	}
 
 	// Handle LIMIT
 	if stmt.Limit != nil {
-		selectStmt.LimitCount = c.convertLimitClause(stmt.Limit)
-		if stmt.Limit.Offset != nil {
-			selectStmt.LimitOffset = c.convert(stmt.Limit.Offset)
-		}
+		selectStmt.LimitCount = c.convertExpr(stmt.Limit)
 	}
-
-	// Handle UNION/EXCEPT
-	if stmt.UnionAll != nil || stmt.UnionDistinct != nil || stmt.Except != nil {
-		// For UNION/EXCEPT queries, create a wrapper SelectStmt with no targets
-		// The Larg points to the left SELECT, Rarg points to the right SELECT
-		wrapperStmt := &ast.SelectStmt{
-			TargetList: &ast.List{}, // Empty list, not nil
-			FromClause: &ast.List{}, // Empty list, not nil
-		}
-
-		// Set the left SELECT (current selectStmt with all its targets and clauses)
-		wrapperStmt.Larg = selectStmt
-
-		// Determine the operation and set the right SELECT
-		if stmt.UnionAll != nil {
-			wrapperStmt.Op = ast.Union
-			wrapperStmt.All = true
-			wrapperStmt.Rarg = c.convertSelectQuery(stmt.UnionAll).(*ast.SelectStmt)
-		} else if stmt.UnionDistinct != nil {
-			wrapperStmt.Op = ast.Union
-			wrapperStmt.All = false
-			wrapperStmt.Rarg = c.convertSelectQuery(stmt.UnionDistinct).(*ast.SelectStmt)
-		} else if stmt.Except != nil {
-			wrapperStmt.Op = ast.Except
-			wrapperStmt.Rarg = c.convertSelectQuery(stmt.Except).(*ast.SelectStmt)
-		}
-
-		return wrapperStmt
+	if stmt.Offset != nil {
+		selectStmt.LimitOffset = c.convertExpr(stmt.Offset)
 	}
 
 	return selectStmt
 }
 
-func (c *cc) convertSelectItems(items []*chparser.SelectItem) *ast.List {
+// convertSelectWithUnionQuery handles SELECT ... UNION ... queries
+func (c *cc) convertSelectWithUnionQuery(stmt *chast.SelectWithUnionQuery) ast.Node {
+	if stmt == nil || len(stmt.Selects) == 0 {
+		return &ast.TODO{}
+	}
+
+	// Single SELECT without union
+	if len(stmt.Selects) == 1 {
+		return c.convert(stmt.Selects[0])
+	}
+
+	// Build chain of UNION operations
+	// Start with the first SELECT
+	result := c.convert(stmt.Selects[0])
+
+	for i := 1; i < len(stmt.Selects); i++ {
+		rightStmt := c.convert(stmt.Selects[i])
+
+		wrapperStmt := &ast.SelectStmt{
+			TargetList: &ast.List{},
+			FromClause: &ast.List{},
+			Op:         ast.Union,
+			Larg:       result.(*ast.SelectStmt),
+			Rarg:       rightStmt.(*ast.SelectStmt),
+		}
+
+		// Determine if this is UNION ALL or UNION DISTINCT
+		if i-1 < len(stmt.UnionModes) {
+			mode := stmt.UnionModes[i-1]
+			wrapperStmt.All = (mode == "ALL" || stmt.UnionAll)
+		} else {
+			wrapperStmt.All = stmt.UnionAll
+		}
+
+		result = wrapperStmt
+	}
+
+	return result
+}
+
+// convertColumns converts SELECT column expressions to target list
+func (c *cc) convertColumns(columns []chast.Expression) *ast.List {
 	list := &ast.List{Items: []ast.Node{}}
-	for _, item := range items {
-		list.Items = append(list.Items, c.convertSelectItem(item))
+	for _, col := range columns {
+		list.Items = append(list.Items, c.convertColumnToResTarget(col))
 	}
 	return list
 }
 
-func (c *cc) convertSelectItem(item *chparser.SelectItem) *ast.ResTarget {
+// convertColumnToResTarget converts a single column expression to a ResTarget
+func (c *cc) convertColumnToResTarget(expr chast.Expression) *ast.ResTarget {
+	if expr == nil {
+		return &ast.ResTarget{Val: &ast.TODO{}}
+	}
+
 	var name *string
-	if item.Alias != nil {
-		aliasName := identifier(item.Alias.Name)
-		name = &aliasName
-	} else {
-		// If no explicit alias, try to extract a default name from the expression
-		// For Path expressions like u.id, use the last part as the name
-		if path, ok := item.Expr.(*chparser.Path); ok && path != nil && len(path.Fields) > 0 {
-			lastName := identifier(path.Fields[len(path.Fields)-1].Name)
+	var val ast.Node
+
+	// Handle Identifier with Alias (new parser stores alias in Identifier)
+	if ident, ok := expr.(*chast.Identifier); ok {
+		val = c.convertExpr(expr)
+		if ident.Alias != "" {
+			aliasName := identifier(ident.Alias)
+			name = &aliasName
+		} else if len(ident.Parts) > 0 {
+			lastName := identifier(ident.Parts[len(ident.Parts)-1])
 			name = &lastName
 		}
+	} else if aliased, ok := expr.(*chast.AliasedExpr); ok {
+		// Handle explicit AliasedExpr
+		if aliased.Alias != "" {
+			aliasName := identifier(aliased.Alias)
+			name = &aliasName
+		}
+		val = c.convertExpr(aliased.Expr)
+	} else if fn, ok := expr.(*chast.FunctionCall); ok {
+		// Handle function calls with alias
+		val = c.convertExpr(expr)
+		if fn.Alias != "" {
+			aliasName := identifier(fn.Alias)
+			name = &aliasName
+		}
+	} else {
+		val = c.convertExpr(expr)
 	}
 
 	return &ast.ResTarget{
 		Name:     name,
-		Val:      c.convert(item.Expr),
-		Location: int(item.Pos()),
+		Val:      val,
+		Location: int(expr.Pos().Offset),
 	}
 }
 
-func (c *cc) convertFromClause(from *chparser.FromClause) *ast.List {
-	if from == nil {
+// convertTablesInSelectQuery converts FROM clause
+// The new parser represents JOINs as a sequence of table elements where
+// subsequent elements have Join information attached
+// ARRAY JOIN is also represented as a table element with ArrayJoin field
+func (c *cc) convertTablesInSelectQuery(from *chast.TablesInSelectQuery) *ast.List {
+	if from == nil || len(from.Tables) == 0 {
 		return &ast.List{}
 	}
 
 	list := &ast.List{Items: []ast.Node{}}
+	var currentJoinBase ast.Node
 
-	// From.Expr can be a TableExpr, JoinExpr, or other expression
-	if from.Expr != nil {
-		list.Items = append(list.Items, c.convertFromExpr(from.Expr))
+	for i, elem := range from.Tables {
+		if elem == nil {
+			continue
+		}
+
+		// Handle ARRAY JOIN element (appears as separate table element in new parser)
+		if elem.ArrayJoin != nil {
+			// Convert ARRAY JOIN to RangeSubselect
+			arrayJoinNode := c.convertArrayJoinClauseNew(elem.ArrayJoin)
+			if arrayJoinNode != nil {
+				list.Items = append(list.Items, arrayJoinNode)
+			}
+			continue
+		}
+
+		if i == 0 {
+			// First table - just convert the table expression
+			if elem.Table != nil {
+				currentJoinBase = c.convertTableExpression(elem.Table)
+			}
+		} else {
+			// Subsequent tables - check for JOIN
+			if elem.Table != nil {
+				rightTable := c.convertTableExpression(elem.Table)
+
+				if elem.Join != nil {
+					// Create a JoinExpr with the accumulated result as Larg
+					joinExpr := &ast.JoinExpr{
+						Larg:     currentJoinBase,
+						Rarg:     rightTable,
+						Jointype: c.mapJoinType(elem.Join.Type),
+					}
+
+					// Handle ON clause
+					if elem.Join.On != nil {
+						joinExpr.Quals = c.convertExpr(elem.Join.On)
+					}
+
+					// Handle USING clause
+					if len(elem.Join.Using) > 0 {
+						usingList := &ast.List{Items: []ast.Node{}}
+						for _, col := range elem.Join.Using {
+							usingList.Items = append(usingList.Items, c.convertExpr(col))
+						}
+						joinExpr.UsingClause = usingList
+					}
+
+					currentJoinBase = joinExpr
+				} else {
+					// No join info - this is a cross join / comma join
+					if currentJoinBase != nil {
+						joinExpr := &ast.JoinExpr{
+							Larg:     currentJoinBase,
+							Rarg:     rightTable,
+							Jointype: ast.JoinTypeFull, // Cross join
+						}
+						currentJoinBase = joinExpr
+					} else {
+						currentJoinBase = rightTable
+					}
+				}
+			}
+		}
+	}
+
+	// Add the join chain (or single table) to the list
+	if currentJoinBase != nil {
+		list.Items = append(list.Items, currentJoinBase)
 	}
 
 	return list
 }
 
-func (c *cc) convertFromExpr(expr chparser.Expr) ast.Node {
-	if expr == nil {
-		return &ast.TODO{}
+// convertTableElement converts a single table element in FROM clause (legacy, kept for compatibility)
+func (c *cc) convertTableElement(elem *chast.TablesInSelectQueryElement) ast.Node {
+	if elem == nil {
+		return nil
 	}
 
-	switch e := expr.(type) {
-	case *chparser.TableExpr:
-		return c.convertTableExpr(e)
-	case *chparser.JoinTableExpr:
-		// JoinTableExpr wraps a table with optional FINAL and SAMPLE clauses
-		// The Table field contains the actual table reference
-		if e.Table != nil {
-			return c.convertTableExpr(e.Table)
+	// Handle table expression (the actual table reference)
+	if elem.Table != nil {
+		tableNode := c.convertTableExpression(elem.Table)
+
+		// If there's a join, wrap it
+		if elem.Join != nil {
+			return c.convertTableJoin(tableNode, elem.Join)
 		}
-		return &ast.TODO{}
-	case *chparser.JoinExpr:
-		return c.convertJoinExpr(e)
-	default:
-		return c.convert(expr)
+		return tableNode
 	}
+
+	// Handle join without base table (chained joins)
+	if elem.Join != nil {
+		return c.convertTableJoin(nil, elem.Join)
+	}
+
+	return nil
 }
 
-func (c *cc) convertTableExpr(expr *chparser.TableExpr) ast.Node {
-	if expr == nil {
+// convertTableExpression converts a table expression
+func (c *cc) convertTableExpression(te *chast.TableExpression) ast.Node {
+	if te == nil {
 		return &ast.TODO{}
 	}
 
-	if debug.Active {
-		log.Printf("[DEBUG] convertTableExpr called with expr type: %T", expr.Expr)
-	}
-
-	// The Expr field contains the actual table reference
 	var baseNode ast.Node
-	var alias *string
 
-	// Handle AliasExpr which wraps the actual table reference with an alias
-	exprToProcess := expr.Expr
-	if aliasExpr, ok := expr.Expr.(*chparser.AliasExpr); ok {
-		// Extract the alias name
-		if aliasExpr.Alias != nil {
-			if aliasIdent, ok := aliasExpr.Alias.(*chparser.Ident); ok {
-				aliasName := identifier(aliasIdent.Name)
-				alias = &aliasName
-			}
+	switch t := te.Table.(type) {
+	case *chast.TableIdentifier:
+		baseNode = c.convertTableIdentifierExpr(t)
+	case *chast.Subquery:
+		baseNode = c.convertSubquery(t)
+	case *chast.FunctionCall:
+		// Table function like numbers(10)
+		baseNode = &ast.RangeFunction{
+			Functions: &ast.List{Items: []ast.Node{c.convertFunctionCall(t)}},
 		}
-		// Process the underlying expression
-		exprToProcess = aliasExpr.Expr
+	default:
+		baseNode = c.convertExpr(te.Table)
 	}
 
-	if tableIdent, ok := exprToProcess.(*chparser.TableIdentifier); ok {
-		baseNode = c.convertTableIdentifier(tableIdent)
-		// Apply alias if we found one
-		if alias != nil {
-			if rangeVar, ok := baseNode.(*ast.RangeVar); ok {
-				rangeVar.Alias = &ast.Alias{
-					Aliasname: alias,
-				}
-			}
+	// Apply alias if present
+	if te.Alias != "" {
+		aliasName := identifier(te.Alias)
+		switch n := baseNode.(type) {
+		case *ast.RangeVar:
+			n.Alias = &ast.Alias{Aliasname: &aliasName}
+		case *ast.RangeSubselect:
+			n.Alias = &ast.Alias{Aliasname: &aliasName}
+		case *ast.RangeFunction:
+			n.Alias = &ast.Alias{Aliasname: &aliasName}
 		}
-	} else if selectQuery, ok := exprToProcess.(*chparser.SelectQuery); ok {
-		// Subquery (SelectQuery)
-		convertedSubquery := c.convert(selectQuery)
-		if debug.Active {
-			if stmt, ok := convertedSubquery.(*ast.SelectStmt); ok && stmt != nil && stmt.TargetList != nil {
-				isUnion := len(stmt.TargetList.Items) == 0 && stmt.Larg != nil
-				log.Printf("[DEBUG] convertTableExpr: SelectQuery converted, isUnion=%v, targets=%d", isUnion, len(stmt.TargetList.Items))
-			}
-		}
-		rangeSubselect := &ast.RangeSubselect{
-			Subquery: convertedSubquery,
-		}
-		if alias != nil {
-			rangeSubselect.Alias = &ast.Alias{
-				Aliasname: alias,
-			}
-		} else if expr.Alias != nil {
-			if aliasIdent, ok := expr.Alias.Alias.(*chparser.Ident); ok {
-				rangeSubselect.Alias = &ast.Alias{
-					Aliasname: &aliasIdent.Name,
-				}
-			}
-		} else {
-			// Generate a synthetic alias for subqueries without explicit aliases
-			// This is necessary for the compiler to resolve columns from the subquery
-			c.subqueryCount++
-			syntheticAlias := "sq_" + strconv.Itoa(c.subqueryCount)
-			// IMPORTANT: Copy the string to ensure the pointer persists
-			aliasCopy := syntheticAlias
-			rangeSubselect.Alias = &ast.Alias{
-				Aliasname: &aliasCopy,
-			}
-		}
-		return rangeSubselect
-	} else if subQuery, ok := exprToProcess.(*chparser.SubQuery); ok {
-		// Subquery (SubQuery with Select field)
-		if subQuery.Select == nil {
-			return &ast.TODO{}
-		}
-		convertedSubquery := c.convert(subQuery.Select)
-		if debug.Active {
-			if stmt, ok := convertedSubquery.(*ast.SelectStmt); ok && stmt != nil && stmt.TargetList != nil {
-				isUnion := len(stmt.TargetList.Items) == 0 && stmt.Larg != nil
-				log.Printf("[DEBUG] convertTableExpr: SubQuery.Select converted, isUnion=%v, targets=%d", isUnion, len(stmt.TargetList.Items))
-			}
-		}
-		rangeSubselect := &ast.RangeSubselect{
-			Subquery: convertedSubquery,
-		}
-		if alias != nil {
-			rangeSubselect.Alias = &ast.Alias{
-				Aliasname: alias,
-			}
-		} else if expr.Alias != nil {
-			if aliasIdent, ok := expr.Alias.Alias.(*chparser.Ident); ok {
-				rangeSubselect.Alias = &ast.Alias{
-					Aliasname: &aliasIdent.Name,
-				}
-			}
-		} else {
-			// Generate a synthetic alias for subqueries without explicit aliases
-			// This is necessary for the compiler to resolve columns from the subquery
-			c.subqueryCount++
-			syntheticAlias := "sq_" + strconv.Itoa(c.subqueryCount)
-			// IMPORTANT: Copy the string to ensure the pointer persists
-			aliasCopy := syntheticAlias
-			rangeSubselect.Alias = &ast.Alias{
-				Aliasname: &aliasCopy,
-			}
-		}
-		return rangeSubselect
-	} else {
-		baseNode = c.convert(exprToProcess)
 	}
 
 	return baseNode
 }
 
-func (c *cc) convertTableIdentifier(ident *chparser.TableIdentifier) *ast.RangeVar {
-	var schema *string
-	var table *string
+// convertTableIdentifierExpr converts a table identifier expression
+func (c *cc) convertTableIdentifierExpr(t *chast.TableIdentifier) *ast.RangeVar {
+	var schema, table *string
 
-	if ident.Database != nil {
-		dbName := identifier(ident.Database.Name)
+	if t.Database != "" {
+		dbName := identifier(t.Database)
 		schema = &dbName
 	}
-
-	if ident.Table != nil {
-		tableName := identifier(ident.Table.Name)
+	if t.Table != "" {
+		tableName := identifier(t.Table)
 		table = &tableName
 	}
 
@@ -541,519 +569,223 @@ func (c *cc) convertTableIdentifier(ident *chparser.TableIdentifier) *ast.RangeV
 		Schemaname: schema,
 		Relname:    table,
 		Inh:        true,
-		Location:   int(ident.Pos()),
+		Location:   int(t.Pos().Offset),
+	}
+
+	if t.Alias != "" {
+		aliasName := identifier(t.Alias)
+		rangeVar.Alias = &ast.Alias{Aliasname: &aliasName}
 	}
 
 	return rangeVar
 }
 
-func (c *cc) convertJoinExpr(join *chparser.JoinExpr) ast.Node {
-	// JoinExpr represents JOIN operations
-	// Left and Right are the expressions being joined
-	// Modifiers contains things like "LEFT", "RIGHT", "INNER", etc.
-	// Constraints contains either an ON clause expression or a USING clause
-	//
-	// Note: ClickHouse's parser sometimes creates nested JoinExpr structures:
-	// JoinExpr{Left: table1, Right: JoinExpr{Left: table2, Right: nil, Constraints: USING}}
-	// We normalize this to match PostgreSQL's flat structure during conversion.
+// convertTableJoin converts a JOIN clause
+func (c *cc) convertTableJoin(larg ast.Node, join *chast.TableJoin) ast.Node {
+	if join == nil {
+		return larg
+	}
 
-	// Check if Right is a nested JoinExpr with USING clause and no Right itself
-	// This is a ClickHouse-specific pattern that we flatten to PostgreSQL-style
-	var rarg chparser.Expr = join.Right
-	var constraints chparser.Expr = join.Constraints
-	
-	if nestedJoin, ok := join.Right.(*chparser.JoinExpr); ok {
-		// If the nested join has no Right child and has USING constraints on it,
-		// we're looking at a ClickHouse nested structure that should be flattened
-		if nestedJoin.Right == nil && nestedJoin.Constraints != nil {
-			// Pull the table from the nested join's Left
-			rarg = nestedJoin.Left
-			// Pull the constraints from the nested join
-			constraints = nestedJoin.Constraints
-			
-			// Copy modifiers from nested join if the top-level has none
-			if len(join.Modifiers) == 0 && len(nestedJoin.Modifiers) > 0 {
-				join.Modifiers = nestedJoin.Modifiers
-			}
+	joinExpr := &ast.JoinExpr{
+		Larg:     larg,
+		Jointype: c.mapJoinType(join.Type),
+	}
+
+	// Handle ON clause
+	if join.On != nil {
+		joinExpr.Quals = c.convertExpr(join.On)
+	}
+
+	// Handle USING clause
+	if len(join.Using) > 0 {
+		usingList := &ast.List{Items: []ast.Node{}}
+		for _, col := range join.Using {
+			usingList.Items = append(usingList.Items, c.convertExpr(col))
 		}
+		joinExpr.UsingClause = usingList
 	}
 
-	joinNode := &ast.JoinExpr{
-		Larg: c.convertFromExpr(join.Left),
-		Rarg: c.convertFromExpr(rarg),
-	}
-
-	// Determine join type from modifiers
-	joinType := "JOIN"
-	for _, mod := range join.Modifiers {
-		modUpper := strings.ToUpper(mod)
-		if modUpper == "LEFT" || modUpper == "RIGHT" || modUpper == "FULL" || modUpper == "INNER" {
-			joinType = modUpper + " " + joinType
-		}
-	}
-	joinNode.Jointype = c.parseJoinType(joinType)
-
-	// Handle constraints: either ON clause or USING clause
-	if constraints != nil {
-		// Check if this is a USING clause
-		if usingClause, ok := constraints.(*chparser.UsingClause); ok {
-			// Convert USING clause to ast.JoinExpr.UsingClause
-			joinNode.UsingClause = c.convertUsingClauseToList(usingClause)
-		} else {
-			// Handle ON clause (regular expression)
-			joinNode.Quals = c.convert(constraints)
-		}
-	}
-
-	return joinNode
+	return joinExpr
 }
 
-func (c *cc) parseJoinType(joinType string) ast.JoinType {
-	upperType := strings.ToUpper(joinType)
-	switch {
-	case strings.Contains(upperType, "LEFT"):
+// mapJoinType maps ClickHouse join types to sqlc join types
+func (c *cc) mapJoinType(jt chast.JoinType) ast.JoinType {
+	switch jt {
+	case chast.JoinLeft:
 		return ast.JoinTypeLeft
-	case strings.Contains(upperType, "RIGHT"):
+	case chast.JoinRight:
 		return ast.JoinTypeRight
-	case strings.Contains(upperType, "FULL"):
+	case chast.JoinFull:
 		return ast.JoinTypeFull
-	case strings.Contains(upperType, "INNER"):
-		return ast.JoinTypeInner
+	case chast.JoinCross:
+		return ast.JoinTypeFull // Cross join approximation
 	default:
 		return ast.JoinTypeInner
 	}
 }
 
-// convertUsingClause converts a ClickHouse UsingClause to an ast.List of String nodes
-// This creates a representation compatible with PostgreSQL-style USING clauses
-func (c *cc) convertUsingClause(using *chparser.UsingClause) ast.Node {
-	if using == nil || using.Using == nil {
-		return nil
+// convertExprList converts a slice of expressions to an ast.List
+func (c *cc) convertExprList(exprs []chast.Expression) *ast.List {
+	list := &ast.List{Items: []ast.Node{}}
+	for _, expr := range exprs {
+		if node := c.convertExpr(expr); node != nil {
+			list.Items = append(list.Items, node)
+		}
 	}
-	return c.convertUsingClauseToList(using)
+	return list
 }
 
-// convertUsingClauseToList converts a ClickHouse UsingClause to an ast.List of String nodes
-// representing the column names in the USING clause
-func (c *cc) convertUsingClauseToList(using *chparser.UsingClause) *ast.List {
-	if using == nil || using.Using == nil || len(using.Using.Items) == 0 {
-		return nil
-	}
-
+// convertOrderByElements converts ORDER BY elements
+func (c *cc) convertOrderByElements(elements []*chast.OrderByElement) *ast.List {
 	list := &ast.List{Items: []ast.Node{}}
-	for _, item := range using.Using.Items {
-		// Each item should be a ColumnExpr wrapping an Ident
-		colExpr, ok := item.(*chparser.ColumnExpr)
-		if !ok {
+	for _, elem := range elements {
+		if elem == nil {
 			continue
 		}
 
-		// Get the column name from the ColumnExpr
-		if ident, ok := colExpr.Expr.(*chparser.Ident); ok {
-			colName := identifier(ident.Name)
-			list.Items = append(list.Items, &ast.String{Str: colName})
+		sortBy := &ast.SortBy{
+			Node:     c.convertExpr(elem.Expression),
+			Location: int(elem.Pos().Offset),
+		}
+
+		if elem.Descending {
+			sortBy.SortbyDir = ast.SortByDirDesc
+		} else {
+			sortBy.SortbyDir = ast.SortByDirAsc
+		}
+
+		list.Items = append(list.Items, sortBy)
+	}
+	return list
+}
+
+// convertWithExprs converts WITH clause (CTEs)
+func (c *cc) convertWithExprs(exprs []chast.Expression) *ast.WithClause {
+	if len(exprs) == 0 {
+		return nil
+	}
+
+	ctes := &ast.List{Items: []ast.Node{}}
+	for _, expr := range exprs {
+		if we, ok := expr.(*chast.WithElement); ok {
+			ctes.Items = append(ctes.Items, c.convertWithElement(we))
 		}
 	}
 
-	return list
-}
-
-func (c *cc) convertWhereClause(where *chparser.WhereClause) ast.Node {
-	if where == nil {
+	if len(ctes.Items) == 0 {
 		return nil
-	}
-	return c.convert(where.Expr)
-}
-
-func (c *cc) convertGroupByClause(groupBy *chparser.GroupByClause) *ast.List {
-	if groupBy == nil {
-		return &ast.List{}
-	}
-
-	list := &ast.List{Items: []ast.Node{}}
-	// GroupBy.Expr is a single expression which might be a comma-separated list
-	if groupBy.Expr != nil {
-		// Just convert the expression as-is
-		// The parser should handle comma-separated lists internally
-		list.Items = append(list.Items, c.convert(groupBy.Expr))
-	}
-	return list
-}
-
-func (c *cc) convertHavingClause(having *chparser.HavingClause) ast.Node {
-	if having == nil {
-		return nil
-	}
-	return c.convert(having.Expr)
-}
-
-func (c *cc) convertOrderByClause(orderBy *chparser.OrderByClause) *ast.List {
-	if orderBy == nil {
-		return &ast.List{}
-	}
-
-	list := &ast.List{Items: []ast.Node{}}
-
-	// OrderBy.Items is a slice of Expr
-	// For now, just convert each item directly
-	for _, item := range orderBy.Items {
-		list.Items = append(list.Items, c.convert(item))
-	}
-
-	return list
-}
-
-func (c *cc) convertLimitClause(limit *chparser.LimitClause) ast.Node {
-	if limit == nil || limit.Limit == nil {
-		return nil
-	}
-	return c.convert(limit.Limit)
-}
-
-func (c *cc) convertWithClause(with *chparser.WithClause) *ast.WithClause {
-	if with == nil {
-		return nil
-	}
-
-	list := &ast.List{Items: []ast.Node{}}
-	for _, cte := range with.CTEs {
-		list.Items = append(list.Items, c.convertCTE(cte))
 	}
 
 	return &ast.WithClause{
-		Ctes:     list,
-		Location: int(with.Pos()),
+		Ctes: ctes,
 	}
 }
 
-func (c *cc) convertCTE(cte *chparser.CTEStmt) *ast.CommonTableExpr {
-	if cte == nil {
-		return nil
-	}
+// ============================================================================
+// Expression Converters
+// ============================================================================
 
-	// Extract CTE name from Expr (should be an Ident)
-	var cteName *string
-	if ident, ok := cte.Expr.(*chparser.Ident); ok {
-		name := identifier(ident.Name)
-		cteName = &name
-	}
-
-	return &ast.CommonTableExpr{
-		Ctename:  cteName,
-		Ctequery: c.convert(cte.Alias),
-		Location: int(cte.Pos()),
-	}
-}
-
-func (c *cc) convertInsertStmt(stmt *chparser.InsertStmt) ast.Node {
-	insert := &ast.InsertStmt{
-		Relation:      c.convertTableExprToRangeVar(stmt.Table),
-		Cols:          c.convertColumnNames(stmt.ColumnNames),
-		ReturningList: &ast.List{},
-	}
-
-	// Handle VALUES
-	if len(stmt.Values) > 0 {
-		insert.SelectStmt = &ast.SelectStmt{
-			FromClause:  &ast.List{},
-			TargetList:  &ast.List{},
-			ValuesLists: c.convertValues(stmt.Values),
-		}
-	}
-
-	// Handle INSERT INTO ... SELECT
-	if stmt.SelectExpr != nil {
-		insert.SelectStmt = c.convert(stmt.SelectExpr)
-	}
-
-	return insert
-}
-
-func (c *cc) convertTableExprToRangeVar(expr chparser.Expr) *ast.RangeVar {
-	if tableIdent, ok := expr.(*chparser.TableIdentifier); ok {
-		return c.convertTableIdentifier(tableIdent)
-	}
-	if ident, ok := expr.(*chparser.Ident); ok {
-		name := identifier(ident.Name)
-		return &ast.RangeVar{
-			Relname:  &name,
-			Location: int(ident.Pos()),
-		}
-	}
-	return &ast.RangeVar{}
-}
-
-func (c *cc) convertColumnNames(colNames *chparser.ColumnNamesExpr) *ast.List {
-	if colNames == nil {
-		return &ast.List{}
-	}
-
-	list := &ast.List{Items: []ast.Node{}}
-	for _, col := range colNames.ColumnNames {
-		// ColumnNames contains NestedIdentifier which has pointers
-		// Convert to ResTarget with ColumnRef so the compiler can resolve types properly
-		var colName string
-		if col.Ident != nil {
-			colName = identifier(col.Ident.Name)
-		} else if col.DotIdent != nil {
-			colName = identifier(col.DotIdent.Name)
-		}
-
-		if colName != "" {
-			// Create a ResTarget with a ColumnRef that the compiler can resolve
-			// This allows type inference to work properly for INSERT parameters
-			resTarget := &ast.ResTarget{
-				Name: &colName,
-				Val: &ast.ColumnRef{
-					Fields: &ast.List{
-						Items: []ast.Node{
-							&ast.String{Str: colName},
-						},
-					},
-				},
-			}
-			list.Items = append(list.Items, resTarget)
-		}
-	}
-	return list
-}
-
-func (c *cc) convertValues(values []*chparser.AssignmentValues) *ast.List {
-	list := &ast.List{Items: []ast.Node{}}
-	for _, valueSet := range values {
-		inner := &ast.List{Items: []ast.Node{}}
-		for _, val := range valueSet.Values {
-			inner.Items = append(inner.Items, c.convert(val))
-		}
-		list.Items = append(list.Items, inner)
-	}
-	return list
-}
-
-func (c *cc) convertCreateTable(stmt *chparser.CreateTable) ast.Node {
-	if stmt == nil {
-		return &ast.TODO{}
-	}
-
-	// Extract table name
-	var schema *string
-	var table *string
-	if stmt.Name != nil {
-		if stmt.Name.Database != nil {
-			dbName := identifier(stmt.Name.Database.Name)
-			schema = &dbName
-		}
-		if stmt.Name.Table != nil {
-			tableName := identifier(stmt.Name.Table.Name)
-			table = &tableName
-		}
-	}
-
-	// If no schema/database specified, the table name might be in Name.Table or Name.Database
-	// In ClickHouse parser, a simple "users" goes into Database field, not Table
-	if table == nil && stmt.Name != nil && stmt.Name.Database != nil {
-		tableName := identifier(stmt.Name.Database.Name)
-		table = &tableName
-		schema = nil // No schema specified, will use default
-	}
-
-	// Build TableName for CreateTableStmt
-	tableName := &ast.TableName{}
-	if schema != nil {
-		tableName.Schema = *schema
-	}
-	if table != nil {
-		tableName.Name = *table
-	}
-
-	createStmt := &ast.CreateTableStmt{
-		Name:        tableName,
-		IfNotExists: stmt.IfNotExists,
-	}
-
-	// Convert columns from TableSchema
-	if stmt.TableSchema != nil && len(stmt.TableSchema.Columns) > 0 {
-		cols := []*ast.ColumnDef{}
-		for _, col := range stmt.TableSchema.Columns {
-			if colDef, ok := col.(*chparser.ColumnDef); ok {
-				if converted, ok := c.convertColumnDef(colDef).(*ast.ColumnDef); ok {
-					cols = append(cols, converted)
-				}
-			}
-		}
-		createStmt.Cols = cols
-	}
-
-	// Note: ClickHouse-specific features like ENGINE, ORDER BY, PARTITION BY, and SETTINGS
-	// are not stored in sqlc's CreateTableStmt as it's designed for PostgreSQL compatibility.
-	// These features are parsed but not preserved in the AST for now.
-	// In a full ClickHouse implementation, we might extend CreateTableStmt or create
-	// ClickHouse-specific statement types.
-
-	return createStmt
-}
-
-func (c *cc) convertCreateDatabase(stmt *chparser.CreateDatabase) ast.Node {
-	if stmt == nil {
-		return &ast.TODO{}
-	}
-
-	var schemaName string
-	if stmt.Name != nil {
-		// Name is usually an Ident
-		if ident, ok := stmt.Name.(*chparser.Ident); ok {
-			schemaName = identifier(ident.Name)
-		}
-	}
-
-	return &ast.CreateSchemaStmt{
-		Name:        &schemaName,
-		IfNotExists: stmt.IfNotExists,
-	}
-}
-
-func (c *cc) convertDropStmt(stmt *chparser.DropStmt) ast.Node {
-	if stmt == nil {
-		return &ast.TODO{}
-	}
-
-	// ClickHouse DROP statements are mostly structural (DROP TABLE, DROP DATABASE)
-	// sqlc doesn't have a dedicated DropStmt, so return TODO
-	// This is expected - DROP is a DDL statement not typically used in application queries
-	return &ast.TODO{}
-}
-
-func (c *cc) convertAlterTable(stmt *chparser.AlterTable) ast.Node {
-	if stmt == nil {
-		return &ast.TODO{}
-	}
-
-	// ClickHouse uses ALTER TABLE for modifications that would be UPDATE/DELETE in other DBs
-	// sqlc doesn't have dedicated support for ALTER TABLE modifications
-	// This is expected - ALTER TABLE is DDL, not typically used in application queries
-	return &ast.TODO{}
-}
-
-func (c *cc) convertOptimizeStmt(stmt *chparser.OptimizeStmt) ast.Node {
-	if stmt == nil {
-		return &ast.TODO{}
-	}
-
-	// OPTIMIZE is a ClickHouse-specific statement for maintenance
-	// Not a query statement that generates application code
-	return &ast.TODO{}
-}
-
-func (c *cc) convertDescribeStmt(stmt *chparser.DescribeStmt) ast.Node {
-	if stmt == nil {
-		return &ast.TODO{}
-	}
-
-	// DESCRIBE/DESC is a metadata query - useful for introspection but not
-	// typically used in application code generation workflows
-	return &ast.TODO{}
-}
-
-func (c *cc) convertExplainStmt(stmt *chparser.ExplainStmt) ast.Node {
-	if stmt == nil {
-		return &ast.TODO{}
-	}
-
-	// EXPLAIN is for query analysis, not application code
-	return &ast.TODO{}
-}
-
-func (c *cc) convertShowStmt(stmt *chparser.ShowStmt) ast.Node {
-	if stmt == nil {
-		return &ast.TODO{}
-	}
-
-	// SHOW is an introspection statement for metadata queries
-	// While it returns result sets, it's not typically code-generated
-	// Treating as TODO for now as it's not a primary use case
-	return &ast.TODO{}
-}
-
-func (c *cc) convertTruncateTable(stmt *chparser.TruncateTable) ast.Node {
-	if stmt == nil {
-		return &ast.TODO{}
-	}
-
-	// TRUNCATE is a DDL statement for deleting all rows from a table
-	// While executable, it's not typically generated as application code
-	// Treating as TODO for now as it's a maintenance operation
-	return &ast.TODO{}
-}
-
-func (c *cc) convertIdent(id *chparser.Ident) ast.Node {
-	// Convert identifier to a ColumnRef (represents a column reference)
-	// An identifier in a SELECT or WHERE clause refers to a column, not a string literal
-	identName := identifier(id.Name)
-
-	// Special case: * is represented as A_Star in sqlc AST
-	if identName == "*" {
-		return &ast.ColumnRef{
-			Fields: &ast.List{
-				Items: []ast.Node{
-					&ast.A_Star{},
-				},
-			},
-			Location: int(id.Pos()),
-		}
-	}
-
-	return &ast.ColumnRef{
-		Fields: &ast.List{
-			Items: []ast.Node{
-				&ast.String{Str: identName},
-			},
-		},
-		Location: int(id.Pos()),
-	}
-}
-
-func (c *cc) convertPath(path *chparser.Path) ast.Node {
-	// Path represents a qualified identifier like "table.column" or "schema.table"
-	// Convert it to a ColumnRef with multiple fields
-	if path == nil || len(path.Fields) == 0 {
+// convertIdentifier converts an identifier
+func (c *cc) convertIdentifier(ident *chast.Identifier) ast.Node {
+	if ident == nil || len(ident.Parts) == 0 {
 		return &ast.TODO{}
 	}
 
 	fields := &ast.List{Items: []ast.Node{}}
-	for _, field := range path.Fields {
-		if field != nil {
-			fieldName := identifier(field.Name)
-			if fieldName == "*" {
-				fields.Items = append(fields.Items, &ast.A_Star{})
-			} else {
-				fields.Items = append(fields.Items, &ast.String{Str: fieldName})
-			}
+	for _, part := range ident.Parts {
+		partName := identifier(part)
+		if partName == "*" {
+			fields.Items = append(fields.Items, &ast.A_Star{})
+		} else {
+			fields.Items = append(fields.Items, &ast.String{Str: partName})
 		}
 	}
 
 	return &ast.ColumnRef{
 		Fields:   fields,
-		Location: int(path.Pos()),
+		Location: int(ident.Pos().Offset),
 	}
 }
 
-func (c *cc) convertColumnExpr(col *chparser.ColumnExpr) ast.Node {
-	// ColumnExpr wraps an expression (could be Ident, NestedIdentifier, etc.)
-	// Just convert the underlying expression
-	return c.convert(col.Expr)
+// convertLiteral converts a literal value
+func (c *cc) convertLiteral(lit *chast.Literal) ast.Node {
+	if lit == nil {
+		return &ast.A_Const{Val: &ast.Null{}}
+	}
+
+	switch lit.Type {
+	case chast.LiteralNull:
+		return &ast.A_Const{Val: &ast.Null{}, Location: int(lit.Pos().Offset)}
+
+	case chast.LiteralBoolean:
+		if b, ok := lit.Value.(bool); ok {
+			if b {
+				return &ast.A_Const{Val: &ast.String{Str: "true"}, Location: int(lit.Pos().Offset)}
+			}
+			return &ast.A_Const{Val: &ast.String{Str: "false"}, Location: int(lit.Pos().Offset)}
+		}
+
+	case chast.LiteralInteger:
+		switch v := lit.Value.(type) {
+		case int64:
+			return &ast.A_Const{Val: &ast.Integer{Ival: v}, Location: int(lit.Pos().Offset)}
+		case float64:
+			return &ast.A_Const{Val: &ast.Integer{Ival: int64(v)}, Location: int(lit.Pos().Offset)}
+		}
+
+	case chast.LiteralFloat:
+		switch v := lit.Value.(type) {
+		case float64:
+			return &ast.A_Const{Val: &ast.Float{Str: strconv.FormatFloat(v, 'f', -1, 64)}, Location: int(lit.Pos().Offset)}
+		case string:
+			return &ast.A_Const{Val: &ast.Float{Str: v}, Location: int(lit.Pos().Offset)}
+		}
+
+	case chast.LiteralString:
+		if s, ok := lit.Value.(string); ok {
+			return &ast.A_Const{Val: &ast.String{Str: s}, Location: int(lit.Pos().Offset)}
+		}
+
+	case chast.LiteralArray:
+		if arr, ok := lit.Value.([]interface{}); ok {
+			elements := &ast.List{Items: []ast.Node{}}
+			for _, elem := range arr {
+				// Recursively convert array elements
+				if expr, ok := elem.(chast.Expression); ok {
+					elements.Items = append(elements.Items, c.convertExpr(expr))
+				}
+			}
+			return &ast.A_ArrayExpr{Elements: elements, Location: int(lit.Pos().Offset)}
+		}
+
+	case chast.LiteralTuple:
+		if tup, ok := lit.Value.([]interface{}); ok {
+			items := &ast.List{Items: []ast.Node{}}
+			for _, elem := range tup {
+				if expr, ok := elem.(chast.Expression); ok {
+					items.Items = append(items.Items, c.convertExpr(expr))
+				}
+			}
+			return &ast.RowExpr{Args: items, Location: int(lit.Pos().Offset)}
+		}
+	}
+
+	// Fallback
+	return &ast.A_Const{Val: &ast.String{Str: ""}, Location: int(lit.Pos().Offset)}
 }
 
-func (c *cc) convertFunctionExpr(fn *chparser.FunctionExpr) ast.Node {
-	// Convert function calls like COUNT(*), SUM(column), etc.
-	// Normalize function names to lowercase since ClickHouse function names are case-insensitive
-	originalFuncName := identifier(fn.Name.Name)
-	funcNameLower := normalizeFunctionName(originalFuncName)
+// convertFunctionCall converts a function call
+func (c *cc) convertFunctionCall(fn *chast.FunctionCall) ast.Node {
+	if fn == nil {
+		return &ast.TODO{}
+	}
 
-	// Handle sqlc_* functions (converted from sqlc.* during preprocessing)
-	// Normalize back to sqlc.* schema.function format for proper AST representation
+	funcName := identifier(fn.Name)
+	funcNameLower := normalizeFunctionName(funcName)
+
+	// Handle sqlc_* functions
 	var schema string
 	var baseFuncName string
-
 	if strings.HasPrefix(funcNameLower, "sqlc_") {
 		schema = "sqlc"
 		baseFuncName = strings.TrimPrefix(funcNameLower, "sqlc_")
@@ -1062,199 +794,67 @@ func (c *cc) convertFunctionExpr(fn *chparser.FunctionExpr) ast.Node {
 	}
 
 	args := &ast.List{Items: []ast.Node{}}
-	var chArgs []*chparser.Expr // Keep original ClickHouse args for type analysis
-	if fn.Params != nil {
-		if fn.Params.Items != nil {
-			for _, item := range fn.Params.Items.Items {
-				chArgs = append(chArgs, &item)
-				args.Items = append(args.Items, c.convert(item))
-			}
-		}
+	for _, arg := range fn.Arguments {
+		args.Items = append(args.Items, c.convertExpr(arg))
 	}
 
-	// Handle special context-dependent ClickHouse functions
-	// For these functions, try to register them with the correct return type
-	c.handleSpecialFunctionTypes(funcNameLower, fn, chArgs)
-
-	return &ast.FuncCall{
+	funcCall := &ast.FuncCall{
 		Func: &ast.FuncName{
 			Schema: schema,
 			Name:   baseFuncName,
 		},
 		Funcname: &ast.List{
-			Items: []ast.Node{
-				&ast.String{Str: funcNameLower},
-			},
+			Items: []ast.Node{&ast.String{Str: funcNameLower}},
 		},
-		Args:     args,
-		Location: int(fn.Pos()),
+		Args:        args,
+		AggDistinct: fn.Distinct,
+		Location:    int(fn.Pos().Offset),
 	}
+
+	// Handle window function (OVER clause)
+	if fn.Over != nil {
+		funcCall.Over = c.convertWindowSpec(fn.Over)
+	}
+
+	return funcCall
 }
 
-// handleSpecialFunctionTypes handles ClickHouse functions with context-dependent return types
-// funcName should already be normalized to lowercase via normalizeFunctionName
-func (c *cc) handleSpecialFunctionTypes(funcName string, fn *chparser.FunctionExpr, chArgs []*chparser.Expr) {
-	switch funcName {
-	case "arrayjoin":
-		// arrayJoin(Array(T)) returns T (the element type)
-		if len(chArgs) > 0 {
-			// Try to extract element type from the array argument
-			elemType := c.extractArrayElementType(*chArgs[0])
-			if elemType != "" {
-				c.registerFunctionInCatalog("arrayjoin", &ast.TypeName{Name: elemType})
-			}
-		}
-
-	case "argmin", "argmax":
-		// argMin/argMax return the type of their first argument
-		if len(chArgs) > 0 {
-			// Try to extract type from the first argument (the value being tracked)
-			argType := c.extractTypeFromChExpr(*chArgs[0])
-			if argType != "" {
-				c.registerFunctionInCatalog(funcName, &ast.TypeName{Name: argType})
-			}
-		}
+// convertWindowSpec converts a window specification
+func (c *cc) convertWindowSpec(spec *chast.WindowSpec) *ast.WindowDef {
+	if spec == nil {
+		return nil
 	}
+
+	winDef := &ast.WindowDef{}
+
+	if spec.Name != "" {
+		name := spec.Name
+		winDef.Name = &name
+	}
+
+	if len(spec.PartitionBy) > 0 {
+		winDef.PartitionClause = c.convertExprList(spec.PartitionBy)
+	}
+
+	if len(spec.OrderBy) > 0 {
+		winDef.OrderClause = c.convertOrderByElements(spec.OrderBy)
+	}
+
+	return winDef
 }
 
-// extractTypeFromChExpr extracts a type from a ClickHouse expression
-func (c *cc) extractTypeFromChExpr(expr chparser.Expr) string {
+// convertBinaryExpr converts a binary expression
+func (c *cc) convertBinaryExpr(expr *chast.BinaryExpr) ast.Node {
 	if expr == nil {
-		return ""
+		return &ast.TODO{}
 	}
 
-	switch e := expr.(type) {
-	case *chparser.ColumnExpr:
-		// ColumnExpr wraps another expression - extract from the inner expression
-		if e.Expr != nil {
-			return c.extractTypeFromChExpr(e.Expr)
-		}
-
-	case *chparser.Path:
-		// Path like u.id
-		if len(e.Fields) >= 2 {
-			colRef := &ast.ColumnRef{
-				Fields: &ast.List{
-					Items: []ast.Node{
-						&ast.String{Str: identifier(e.Fields[0].Name)},
-						&ast.String{Str: identifier(e.Fields[1].Name)},
-					},
-				},
-			}
-			return c.extractTypeFromColumnRef(colRef)
-		} else if len(e.Fields) == 1 {
-			// Single field - just the column name
-			colRef := &ast.ColumnRef{
-				Fields: &ast.List{
-					Items: []ast.Node{
-						&ast.String{Str: identifier(e.Fields[0].Name)},
-					},
-				},
-			}
-			return c.extractTypeFromColumnRef(colRef)
-		}
-
-	case *chparser.Ident:
-		// Just an identifier
-		colRef := &ast.ColumnRef{
-			Fields: &ast.List{
-				Items: []ast.Node{
-					&ast.String{Str: identifier(e.Name)},
-				},
-			},
-		}
-		return c.extractTypeFromColumnRef(colRef)
-
-	case *chparser.FunctionExpr:
-		// Handle function calls like Array(String), CAST(x AS String), etc.
-		return c.extractTypeFromFunctionCall(e)
-
-	case *chparser.CastExpr:
-		// Handle CAST(expr AS Type)
-		if e.AsType != nil {
-			// AsType can be a StringLiteral or ColumnType
-			if stringLit, ok := e.AsType.(*chparser.StringLiteral); ok {
-				return mapClickHouseType(strings.ToLower(stringLit.Literal))
-			} else if colType, ok := e.AsType.(chparser.ColumnType); ok {
-				return mapClickHouseType(strings.ToLower(colType.Type()))
-			}
-		}
-
-	case *chparser.BinaryOperation:
-		// For :: operator (PostgreSQL-style cast), extract from right side
-		if string(e.Operation) == "::" {
-			if ident, ok := e.RightExpr.(*chparser.Ident); ok {
-				return mapClickHouseType(identifier(ident.Name))
-			}
-		}
-	}
-
-	return ""
-}
-
-// extractTypeFromFunctionCall extracts the return type from a function call expression
-// Handles Array(ElementType), CAST(expr AS Type), and other function patterns
-func (c *cc) extractTypeFromFunctionCall(fn *chparser.FunctionExpr) string {
-	if fn == nil || fn.Name == nil {
-		return ""
-	}
-
-	funcName := strings.ToLower(identifier(fn.Name.Name))
-
-	// Handle Array(ElementType) - returns Array of that element type
-	if funcName == "array" {
-		if fn.Params != nil && fn.Params.Items != nil && len(fn.Params.Items.Items) > 0 {
-			// Get the first parameter which should be the element type
-			elemType := c.extractTypeFromChExpr(fn.Params.Items.Items[0])
-			if elemType != "" {
-				// Return as array type
-				return elemType + "[]"
-			}
-		}
-	}
-
-	// Handle CAST(expr AS Type) or similar casting functions
-	if strings.Contains(funcName, "cast") {
-		if fn.Params != nil && fn.Params.Items != nil && len(fn.Params.Items.Items) > 0 {
-			// Last parameter might be the type, but this is complex
-			// Return empty to be safe
-		}
-	}
-
-	return ""
-}
-
-// extractArrayElementType extracts the element type from an array type or array expression
-// For Array(T), returns T. For columns of Array(T) type, returns T.
-func (c *cc) extractArrayElementType(expr chparser.Expr) string {
-	if expr == nil {
-		return ""
-	}
-
-	// Use the general type extractor which now handles all these cases
-	colType := c.extractTypeFromChExpr(expr)
-	if colType != "" {
-		// If it's an array type, extract the element type
-		if strings.HasSuffix(colType, "[]") {
-			return strings.TrimSuffix(colType, "[]")
-		}
-		// Otherwise return as-is (might not be an array, but the caller will handle it)
-		return colType
-	}
-
-	return ""
-}
-
-func (c *cc) convertBinaryOperation(op *chparser.BinaryOperation) ast.Node {
-	// Special handling for :: (type cast) operator (PostgreSQL-style ClickHouse casting)
-	if string(op.Operation) == "::" {
-		// Extract the type from the right side
+	// Handle :: type cast operator
+	if expr.Op == "::" {
 		var typeName *ast.TypeName
-		if ident, ok := op.RightExpr.(*chparser.Ident); ok {
-			// The right side should be an identifier representing the type
-			typeStr := identifier(ident.Name)
+		if ident, ok := expr.Right.(*chast.Identifier); ok && len(ident.Parts) > 0 {
+			typeStr := identifier(ident.Parts[0])
 			mappedType := mapClickHouseType(typeStr)
-			// Strip trailing [] since we'll use ArrayBounds if needed
 			if strings.HasSuffix(mappedType, "[]") {
 				mappedType = strings.TrimSuffix(mappedType, "[]")
 			}
@@ -1263,7 +863,6 @@ func (c *cc) convertBinaryOperation(op *chparser.BinaryOperation) ast.Node {
 				Names: &ast.List{Items: []ast.Node{NewIdentifier(mappedType)}},
 			}
 		} else {
-			// Fallback to text if we can't determine the type
 			typeName = &ast.TypeName{
 				Name:  "text",
 				Names: &ast.List{Items: []ast.Node{NewIdentifier("text")}},
@@ -1271,790 +870,630 @@ func (c *cc) convertBinaryOperation(op *chparser.BinaryOperation) ast.Node {
 		}
 
 		return &ast.TypeCast{
-			Arg:      c.convert(op.LeftExpr),
+			Arg:      c.convertExpr(expr.Left),
 			TypeName: typeName,
-			Location: int(op.Pos()),
+			Location: int(expr.Pos().Offset),
 		}
 	}
 
-	// Convert binary operations like =, !=, <, >, AND, OR, etc.
 	return &ast.A_Expr{
-		Kind: ast.A_Expr_Kind(0), // Default kind
+		Kind: ast.A_Expr_Kind(0),
 		Name: &ast.List{
-			Items: []ast.Node{
-				&ast.String{Str: string(op.Operation)},
-			},
+			Items: []ast.Node{&ast.String{Str: expr.Op}},
 		},
-		Lexpr:    c.convert(op.LeftExpr),
-		Rexpr:    c.convert(op.RightExpr),
-		Location: int(op.Pos()),
+		Lexpr:    c.convertExpr(expr.Left),
+		Rexpr:    c.convertExpr(expr.Right),
+		Location: int(expr.Pos().Offset),
 	}
 }
 
-func (c *cc) convertNumberLiteral(num *chparser.NumberLiteral) ast.Node {
-	if num == nil || num.Literal == "" {
-		return &ast.A_Const{
-			Val:      &ast.Integer{Ival: 0},
-			Location: 0,
-		}
-	}
-
-	numStr := num.Literal
-
-	// Try to parse as integer first
-	if !strings.ContainsAny(numStr, ".eE") {
-		// Integer literal
-		if ival, err := strconv.ParseInt(numStr, 10, 64); err == nil {
-			return &ast.A_Const{
-				Val:      &ast.Integer{Ival: ival},
-				Location: int(num.Pos()),
-			}
-		}
-	}
-
-	// Try to parse as float
-	if _, err := strconv.ParseFloat(numStr, 64); err == nil {
-		return &ast.A_Const{
-			Val:      &ast.Float{Str: numStr},
-			Location: int(num.Pos()),
-		}
-	}
-
-	// Fallback to integer 0 if parsing fails
-	return &ast.A_Const{
-		Val:      &ast.Integer{Ival: 0},
-		Location: int(num.Pos()),
-	}
-}
-
-func (c *cc) convertStringLiteral(str *chparser.StringLiteral) ast.Node {
-	// The ClickHouse parser's StringLiteral.Pos() returns the position of the first
-	// character after the opening quote. We need to adjust it to point to the opening
-	// quote itself for correct location tracking in rewrite.NamedParameters, which uses
-	// args[0].Pos() - 1 to find the opening paren position.
-	pos := int(str.Pos())
-	if pos > 0 {
-		pos-- // Move from first char inside quote to the opening quote
-	}
-	return &ast.A_Const{
-		Val: &ast.String{
-			Str: str.Literal,
-		},
-		Location: pos,
-	}
-}
-
-func (c *cc) convertQueryParam(param *chparser.QueryParam) ast.Node {
-	// ClickHouse uses ? for parameters
-	c.paramCount += 1
-	return &ast.ParamRef{
-		Number:   c.paramCount,
-		Location: int(param.Pos()),
-		Dollar:   false, // ClickHouse uses ? notation, not $1
-	}
-}
-
-func (c *cc) convertNestedIdentifier(nested *chparser.NestedIdentifier) ast.Node {
-	// NestedIdentifier represents things like "database.table" or "table.column"
-	fields := &ast.List{Items: []ast.Node{}}
-
-	if nested.Ident != nil {
-		fieldName := identifier(nested.Ident.Name)
-		if fieldName == "*" {
-			fields.Items = append(fields.Items, &ast.A_Star{})
-		} else {
-			fields.Items = append(fields.Items, &ast.String{Str: fieldName})
-		}
-	}
-	if nested.DotIdent != nil {
-		fieldName := identifier(nested.DotIdent.Name)
-		if fieldName == "*" {
-			fields.Items = append(fields.Items, &ast.A_Star{})
-		} else {
-			fields.Items = append(fields.Items, &ast.String{Str: fieldName})
-		}
-	}
-
-	return &ast.ColumnRef{
-		Fields:   fields,
-		Location: int(nested.Pos()),
-	}
-}
-
-// isClickHouseTypeNullable checks if a ClickHouse column type is nullable
-// In ClickHouse, columns are non-nullable by default unless wrapped in Nullable(T)
-func isClickHouseTypeNullable(colType chparser.ColumnType) bool {
-	if colType == nil {
-		return false
-	}
-
-	// Check if it's a ComplexType (like Nullable(T), Array(T), etc.)
-	if ct, ok := colType.(*chparser.ComplexType); ok {
-		if ct.Name != nil {
-			typeName := ct.Name.String()
-			if strings.EqualFold(typeName, "Nullable") {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
-func (c *cc) convertColumnDef(col *chparser.ColumnDef) ast.Node {
-	if col == nil {
+// convertUnaryExpr converts a unary expression
+func (c *cc) convertUnaryExpr(unary *chast.UnaryExpr) ast.Node {
+	if unary == nil {
 		return &ast.TODO{}
 	}
 
-	// Extract column name
-	var colName string
-	if col.Name != nil {
-		if col.Name.Ident != nil {
-			colName = identifier(col.Name.Ident.Name)
-		} else if col.Name.DotIdent != nil {
-			colName = identifier(col.Name.DotIdent.Name)
-		}
+	return &ast.A_Expr{
+		Kind: ast.A_Expr_Kind(1),
+		Name: &ast.List{
+			Items: []ast.Node{&ast.String{Str: unary.Op}},
+		},
+		Rexpr:    c.convertExpr(unary.Operand),
+		Location: int(unary.Pos().Offset),
 	}
-
-	// Convert column type
-	var typeName *ast.TypeName
-	if col.Type != nil {
-		typeName = c.convertColumnType(col.Type)
-	}
-
-	// Extract array information from TypeName
-	arrayDims := 0
-	if typeName != nil && typeName.ArrayBounds != nil {
-		arrayDims = len(typeName.ArrayBounds.Items)
-	}
-
-	// In ClickHouse, columns are non-nullable by default.
-	// They become nullable only if explicitly wrapped in Nullable(T).
-	// The Nullable wrapper is unwrapped in convertColumnType(), so we need to
-	// check if the original type was Nullable to determine nullability.
-	isNullable := isClickHouseTypeNullable(col.Type)
-
-	columnDef := &ast.ColumnDef{
-		Colname:   colName,
-		TypeName:  typeName,
-		IsNotNull: !isNullable,
-		IsArray:   arrayDims > 0,
-		ArrayDims: arrayDims,
-	}
-
-	return columnDef
 }
 
-func (c *cc) convertColumnType(colType chparser.ColumnType) *ast.TypeName {
-	if colType == nil {
-		return &ast.TypeName{
-			Name:  "text",
-			Names: &ast.List{Items: []ast.Node{NewIdentifier("text")}},
-		}
+// convertCastExpr converts a CAST expression
+func (c *cc) convertCastExpr(cast *chast.CastExpr) ast.Node {
+	if cast == nil {
+		return &ast.TODO{}
 	}
 
-	// Extract type name - ColumnType is an interface, get the string representation
-	typeName := colType.Type()
-
-	// Handle ComplexType (e.g., LowCardinality(T), Array(T), Map(K,V), Nullable(T), etc.)
-	// For LowCardinality(T), extract T directly and discard the wrapper
-	// LowCardinality is a ClickHouse-specific optimization hint that doesn't affect
-	// the semantic type of the data, so we unwrap it at the engine level before
-	// it reaches the codegen layer. This prevents LowCardinality from leaking into
-	// sqlc's type system where it would have no meaning.
-	if complexType, ok := colType.(*chparser.ComplexType); ok {
-		if strings.EqualFold(typeName, "LowCardinality") && len(complexType.Params) > 0 {
-			innerColType := complexType.Params[0]
-			return c.convertColumnType(innerColType)
-		}
-
-		// Handle Nullable(T) - unwrap and return inner type
-		// Nullability is tracked via the NotNull flag in ColumnDef, not the type itself
-		if strings.EqualFold(typeName, "Nullable") && len(complexType.Params) > 0 {
-			innerColType := complexType.Params[0]
-			return c.convertColumnType(innerColType)
-		}
-
-		// Handle Map(K, V) types
-		if strings.EqualFold(typeName, "Map") && len(complexType.Params) >= 2 {
-			keyColType := complexType.Params[0]
-			valueColType := complexType.Params[1]
-
-			// Get mapped type names
-			keyTypeName := keyColType.Type()
-			keyMappedType := mapClickHouseType(keyTypeName)
-
-			valueTypeName := valueColType.Type()
-			valueMappedType := mapClickHouseType(valueTypeName)
-
-			// Check if the key type is valid for a Go map
-			if !isValidMapKeyType(keyMappedType) {
-				// If key type is not valid, fall back to map[string]interface{}
-				return &ast.TypeName{
-					Name:  "map[string]interface{}",
-					Names: &ast.List{Items: []ast.Node{NewIdentifier("map[string]interface{}")}},
-				}
-			}
-
-			// Convert database type names to valid Go type names for map syntax
-			keyGoType := databaseTypeToGoType(keyMappedType)
-			valueGoType := databaseTypeToGoType(valueMappedType)
-
-			// Return map[K]V representation
-			mapType := "map[" + keyGoType + "]" + valueGoType
-			return &ast.TypeName{
-				Name:  mapType,
-				Names: &ast.List{Items: []ast.Node{NewIdentifier(mapType)}},
-			}
-		}
+	var typeName *ast.TypeName
+	if cast.Type != nil {
+		typeName = c.convertDataType(cast.Type)
 	}
 
-	// Check if this is an array type
-	lowerTypeName := strings.ToLower(typeName)
-	var arrayBounds *ast.List
-	if strings.HasPrefix(lowerTypeName, "array") {
-		// Array types need ArrayBounds to be set for proper array dimension handling
-		// Each array level adds one item to ArrayBounds
-		arrayBounds = &ast.List{
-			Items: []ast.Node{&ast.A_Const{}}, // One item for 1D array
-		}
+	return &ast.TypeCast{
+		Arg:      c.convertExpr(cast.Expr),
+		TypeName: typeName,
+		Location: int(cast.Pos().Offset),
+	}
+}
+
+// convertDataType converts a data type
+func (c *cc) convertDataType(dt *chast.DataType) *ast.TypeName {
+	if dt == nil {
+		return &ast.TypeName{Name: "text"}
 	}
 
-	// Map ClickHouse types to PostgreSQL-compatible types for sqlc
-	mappedType := mapClickHouseType(typeName)
-
-	// Strip trailing [] from mappedType since we'll use ArrayBounds instead
+	mappedType := mapClickHouseType(dt.Name)
 	if strings.HasSuffix(mappedType, "[]") {
 		mappedType = strings.TrimSuffix(mappedType, "[]")
 	}
 
 	return &ast.TypeName{
-		Name:        mappedType,
-		Names:       &ast.List{Items: []ast.Node{NewIdentifier(mappedType)}},
-		ArrayBounds: arrayBounds,
+		Name:  mappedType,
+		Names: &ast.List{Items: []ast.Node{NewIdentifier(mappedType)}},
 	}
 }
 
-// extractArrayElementType extracts the element type from Array(ElementType)
-// e.g., "array(string)" -> "string", "array(uint32)" -> "uint32"
-func extractArrayElementType(chType string) string {
-	chType = strings.ToLower(chType)
-	// Find the content within parentheses
-	start := strings.Index(chType, "(")
-	end := strings.LastIndex(chType, ")")
-	if start != -1 && end != -1 && end > start {
-		// Extract content and handle nested types
-		content := chType[start+1 : end]
-		// Remove any extra whitespace and handle nested parentheses
-		return strings.TrimSpace(content)
-	}
-	// Fallback to "string" if we can't extract the type
-	return "string"
-}
-
-// databaseTypeToGoType converts database type names to valid Go syntax type names
-// This is used for generating map types which need valid Go type syntax
-// e.g., "double precision" -> "float64", "text" -> "string"
-func databaseTypeToGoType(dbType string) string {
-	// Strip any trailing [] for now and re-add later
-	isArray := strings.HasSuffix(dbType, "[]")
-	typeBase := dbType
-	if isArray {
-		typeBase = strings.TrimSuffix(dbType, "[]")
-	}
-
-	// Map database types to Go types
-	goType := ""
-	switch typeBase {
-	// Numeric types
-	case "int8":
-		goType = "int8"
-	case "int16":
-		goType = "int16"
-	case "int32":
-		goType = "int32"
-	case "int64":
-		goType = "int64"
-	case "uint8":
-		goType = "uint8"
-	case "uint16":
-		goType = "uint16"
-	case "uint32":
-		goType = "uint32"
-	case "uint64":
-		goType = "uint64"
-	case "float32", "real":
-		goType = "float32"
-	case "float64", "double precision":
-		goType = "float64"
-	case "numeric":
-		goType = "string" // Decimals use string
-	// String types
-	case "text", "varchar", "char", "string":
-		goType = "string"
-	// Boolean
-	case "bool", "boolean":
-		goType = "bool"
-	// Date/Time
-	case "date", "date32", "datetime", "datetime64", "timestamp":
-		goType = "time.Time"
-	// UUID
-	case "uuid":
-		goType = "string"
-	// JSON
-	case "jsonb", "json":
-		goType = "[]byte" // JSON types as raw bytes
-	// Default
-	default:
-		goType = typeBase // Fall back to the original
-	}
-
-	// Re-add the array suffix if present
-	if isArray {
-		return "[]" + goType
-	}
-	return goType
-}
-
-// isValidMapKeyType checks if a Go type is valid as a map key
-// In Go, valid map key types are technically arrays (comparable), but in ClickHouse
-// context, we restrict map keys to practical, simple types only.
-// We explicitly forbid:
-// - Arrays/slices (too complex as keys)
-// - Maps/nested maps (invalid in Go)
-// - Unknown/complex types
-func isValidMapKeyType(goType string) bool {
-	// Explicitly allow common scalar types
-	switch goType {
-	case "int8", "int16", "int32", "int64",
-		"uint8", "uint16", "uint32", "uint64",
-		"float32", "float64", "real", "double precision",
-		"bool", "boolean",
-		"text", "string", "varchar", "char",
-		"uuid",
-		"numeric": // decimal types
-		return true
-	}
-
-	// Date/time types are comparable
-	switch goType {
-	case "date", "date32", "datetime", "datetime64", "timestamp":
-		return true
-	}
-
-	// Any pointer type to a scalar is valid
-	if strings.HasPrefix(goType, "*") && !strings.HasPrefix(goType, "*[]") && !strings.HasPrefix(goType, "*map") {
-		return true
-	}
-
-	// interface{} is technically valid (matches anything)
-	if goType == "interface{}" {
-		return true
-	}
-
-	// Explicitly forbid arrays, slices, and maps - too complex as map keys
-	// Arrays with [] suffix
-	if strings.HasSuffix(goType, "[]") {
-		return false
-	}
-
-	// Maps
-	if strings.HasPrefix(goType, "map[") {
-		return false
-	}
-
-	// Default: assume invalid (unknown types)
-	return false
-}
-
-// mapClickHouseType maps ClickHouse data types to PostgreSQL-compatible types
-// that sqlc understands for Go code generation
-func mapClickHouseType(chType string) string {
-	chType = strings.ToLower(chType)
-
-	switch {
-	// Integer types (UInt variants - unsigned)
-	case strings.HasPrefix(chType, "uint8"):
-		return "uint8"
-	case strings.HasPrefix(chType, "uint16"):
-		return "uint16"
-	case strings.HasPrefix(chType, "uint32"):
-		return "uint32"
-	case strings.HasPrefix(chType, "uint64"):
-		return "uint64"
-	// Integer types (Int variants - signed)
-	case strings.HasPrefix(chType, "int8"):
-		return "int8"
-	case strings.HasPrefix(chType, "int16"):
-		return "int16"
-	case strings.HasPrefix(chType, "int32"):
-		return "int32"
-	case strings.HasPrefix(chType, "int64"):
-		return "int64"
-	case strings.HasPrefix(chType, "int128"):
-		return "numeric"
-	case strings.HasPrefix(chType, "int256"):
-		return "numeric"
-
-	// Float types
-	case strings.HasPrefix(chType, "float32"):
-		return "real"
-	case strings.HasPrefix(chType, "float64"):
-		return "double precision"
-
-	// Decimal types
-	case strings.HasPrefix(chType, "decimal"):
-		return "numeric"
-
-	// String types
-	case chType == "string":
-		return "text"
-	case strings.HasPrefix(chType, "fixedstring"):
-		return "varchar"
-
-	// Date/Time types
-	case chType == "date":
-		return "date"
-	case chType == "date32":
-		return "date"
-	case chType == "datetime":
-		return "timestamp"
-	case chType == "datetime64":
-		return "timestamp"
-
-	// Boolean
-	case chType == "bool":
-		return "boolean"
-
-	// UUID
-	case chType == "uuid":
-		return "uuid"
-
-	// IP address types
-	case chType == "ipv4":
-		return "ipv4"
-	case chType == "ipv6":
-		return "ipv6"
-
-	// Array types
-	case strings.HasPrefix(chType, "array"):
-		// Extract element type from Array(ElementType)
-		// e.g., "array(string)" -> extract "string"
-		elementType := extractArrayElementType(chType)
-		mappedElementType := mapClickHouseType(elementType)
-		return mappedElementType + "[]"
-
-	// JSON types
-	case strings.Contains(chType, "json"):
-		return "jsonb"
-
-	// Default fallback
-	default:
-		return "text"
-	}
-}
-
-func (c *cc) convertOrderExpr(order *chparser.OrderExpr) ast.Node {
-	if order == nil {
-		return &ast.TODO{}
-	}
-
-	sortBy := &ast.SortBy{
-		Node:     c.convert(order.Expr),
-		Location: int(order.Pos()),
-	}
-
-	// Handle sort direction
-	switch order.Direction {
-	case "DESC":
-		sortBy.SortbyDir = ast.SortByDirDesc
-	case "ASC":
-		sortBy.SortbyDir = ast.SortByDirAsc
-	default:
-		sortBy.SortbyDir = ast.SortByDirDefault
-	}
-
-	return sortBy
-}
-
-func (c *cc) convertPlaceHolder(ph *chparser.PlaceHolder) ast.Node {
-	// PlaceHolder is ClickHouse's ? parameter
-	c.paramCount += 1
-	return &ast.ParamRef{
-		Number:   c.paramCount,
-		Location: int(ph.Pos()),
-		Dollar:   false, // ClickHouse uses ? notation, not $1
-	}
-}
-
-func (c *cc) convertJoinTableExpr(jte *chparser.JoinTableExpr) ast.Node {
-	if jte == nil || jte.Table == nil {
-		return &ast.TODO{}
-	}
-	// JoinTableExpr is a wrapper around TableExpr with optional modifiers
-	// Just extract the underlying table expression
-	return c.convertTableExpr(jte.Table)
-}
-
-// convertCastExpr converts CAST expressions like CAST(column AS type)
-func (c *cc) convertCastExpr(castExpr *chparser.CastExpr) ast.Node {
-	if castExpr == nil {
-		return &ast.TODO{}
-	}
-
-	// Convert the expression to be cast
-	expr := c.convert(castExpr.Expr)
-
-	// Convert the target type - AsType is an Expr, need to extract type information
-	var typeName *ast.TypeName
-	if castExpr.AsType != nil {
-		// The AsType can be: ColumnType, Ident, or StringLiteral
-		if stringLit, ok := castExpr.AsType.(*chparser.StringLiteral); ok {
-			// CAST(x AS 'String') - extract type from string literal
-			typeStr := strings.ToLower(stringLit.Literal)
-			mappedType := mapClickHouseType(typeStr)
-			// Strip trailing [] since we'll use ArrayBounds if needed
-			if strings.HasSuffix(mappedType, "[]") {
-				mappedType = strings.TrimSuffix(mappedType, "[]")
-			}
-			typeName = &ast.TypeName{
-				Name:  mappedType,
-				Names: &ast.List{Items: []ast.Node{NewIdentifier(mappedType)}},
-			}
-		} else if colType, ok := castExpr.AsType.(chparser.ColumnType); ok {
-			// CAST(x AS ColumnType) - standard form
-			typeName = c.convertColumnType(colType)
-		} else if ident, ok := castExpr.AsType.(*chparser.Ident); ok {
-			// Fallback: treat the identifier as a type name
-			typeStr := identifier(ident.Name)
-			mappedType := mapClickHouseType(typeStr)
-			// Strip trailing [] since we'll use ArrayBounds if needed
-			if strings.HasSuffix(mappedType, "[]") {
-				mappedType = strings.TrimSuffix(mappedType, "[]")
-			}
-			typeName = &ast.TypeName{
-				Name:  mappedType,
-				Names: &ast.List{Items: []ast.Node{NewIdentifier(mappedType)}},
-			}
-		} else {
-			// Unknown type, default to text
-			typeName = &ast.TypeName{
-				Name:  "text",
-				Names: &ast.List{Items: []ast.Node{NewIdentifier("text")}},
-			}
-		}
-	}
-
-	return &ast.TypeCast{
-		Arg:      expr,
-		TypeName: typeName,
-		Location: int(castExpr.Pos()),
-	}
-}
-
-// convertCaseExpr converts CASE expressions
-func (c *cc) convertCaseExpr(caseExpr *chparser.CaseExpr) ast.Node {
+// convertCaseExpr converts a CASE expression
+func (c *cc) convertCaseExpr(caseExpr *chast.CaseExpr) ast.Node {
 	if caseExpr == nil {
 		return &ast.TODO{}
 	}
 
-	// Convert CASE input expression (if present)
 	var arg ast.Node
-	if caseExpr.Expr != nil {
-		arg = c.convert(caseExpr.Expr)
+	if caseExpr.Operand != nil {
+		arg = c.convertExpr(caseExpr.Operand)
 	}
 
-	// Convert WHEN clauses
 	args := &ast.List{Items: []ast.Node{}}
-
 	for _, when := range caseExpr.Whens {
 		if when != nil {
-			// Convert WHEN condition
-			whenExpr := c.convert(when.When)
-			args.Items = append(args.Items, whenExpr)
-
-			// Convert THEN result
-			thenExpr := c.convert(when.Then)
-			args.Items = append(args.Items, thenExpr)
+			args.Items = append(args.Items, c.convertExpr(when.Condition))
+			args.Items = append(args.Items, c.convertExpr(when.Result))
 		}
 	}
 
-	// Convert ELSE clause (if present)
 	var elseExpr ast.Node
 	if caseExpr.Else != nil {
-		elseExpr = c.convert(caseExpr.Else)
+		elseExpr = c.convertExpr(caseExpr.Else)
 	}
 
 	return &ast.CaseExpr{
 		Arg:       arg,
 		Args:      args,
 		Defresult: elseExpr,
-		Location:  int(caseExpr.Pos()),
+		Location:  int(caseExpr.Pos().Offset),
 	}
 }
 
-// convertWindowFunctionExpr converts window function expressions
-func (c *cc) convertWindowFunctionExpr(winExpr *chparser.WindowFunctionExpr) ast.Node {
-	if winExpr == nil {
+// convertIsNullExpr converts IS NULL / IS NOT NULL expressions
+func (c *cc) convertIsNullExpr(expr *chast.IsNullExpr) ast.Node {
+	if expr == nil {
 		return &ast.TODO{}
 	}
 
-	// Convert the underlying function
-	funcCall := c.convertFunctionExpr(winExpr.Function)
+	nullTestType := ast.NullTestType(0) // IS_NULL
+	if expr.Not {
+		nullTestType = ast.NullTestType(1) // IS_NOT_NULL
+	}
 
-	// Convert OVER clause (OverExpr contains the window specification)
-	var overClause *ast.WindowDef
-	if winExpr.OverExpr != nil {
-		// OverExpr might be a WindowExpr or other expression
-		if winDef, ok := winExpr.OverExpr.(*chparser.WindowExpr); ok {
-			overClause = c.convertWindowDef(winDef)
+	return &ast.NullTest{
+		Arg:          c.convertExpr(expr.Expr),
+		Nulltesttype: nullTestType,
+		Location:     int(expr.Pos().Offset),
+	}
+}
+
+// convertTernaryExpr converts a ternary expression
+func (c *cc) convertTernaryExpr(ternary *chast.TernaryExpr) ast.Node {
+	if ternary == nil {
+		return &ast.TODO{}
+	}
+
+	return &ast.CaseExpr{
+		Arg: nil,
+		Args: &ast.List{
+			Items: []ast.Node{
+				c.convertExpr(ternary.Condition),
+				c.convertExpr(ternary.Then),
+			},
+		},
+		Defresult: c.convertExpr(ternary.Else),
+		Location:  int(ternary.Pos().Offset),
+	}
+}
+
+// convertArrayAccess converts array element access
+func (c *cc) convertArrayAccess(access *chast.ArrayAccess) ast.Node {
+	if access == nil {
+		return &ast.TODO{}
+	}
+
+	return &ast.A_Indirection{
+		Arg: c.convertExpr(access.Array),
+		Indirection: &ast.List{
+			Items: []ast.Node{
+				&ast.A_Indices{
+					IsSlice: false,
+					Lidx:    c.convertExpr(access.Index),
+				},
+			},
+		},
+	}
+}
+
+// convertParameter converts a parameter placeholder
+func (c *cc) convertParameter(param *chast.Parameter) ast.Node {
+	if param == nil {
+		return &ast.TODO{}
+	}
+
+	// For named parameters, reuse the same number if we've seen this name before
+	var number int
+	if param.Name != "" {
+		if c.paramNames == nil {
+			c.paramNames = make(map[string]int)
+		}
+		if existing, ok := c.paramNames[param.Name]; ok {
+			number = existing
+		} else {
+			c.paramCount++
+			number = c.paramCount
+			c.paramNames[param.Name] = number
+		}
+	} else {
+		// Unnamed parameter - just increment
+		c.paramCount++
+		number = c.paramCount
+	}
+
+	return &ast.ParamRef{
+		Number:   number,
+		Location: int(param.Pos().Offset),
+		Dollar:   false,
+	}
+}
+
+// convertSubquery converts a subquery
+func (c *cc) convertSubquery(sq *chast.Subquery) ast.Node {
+	if sq == nil || sq.Query == nil {
+		return &ast.TODO{}
+	}
+
+	subquery := c.convert(sq.Query)
+
+	rangeSubselect := &ast.RangeSubselect{
+		Subquery: subquery,
+	}
+
+	if sq.Alias != "" {
+		aliasName := identifier(sq.Alias)
+		rangeSubselect.Alias = &ast.Alias{Aliasname: &aliasName}
+	} else {
+		c.subqueryCount++
+		syntheticAlias := "sq_" + strconv.Itoa(c.subqueryCount)
+		rangeSubselect.Alias = &ast.Alias{Aliasname: &syntheticAlias}
+	}
+
+	return rangeSubselect
+}
+
+// convertAsterisk converts a * or table.*
+func (c *cc) convertAsterisk(star *chast.Asterisk) ast.Node {
+	if star == nil {
+		return &ast.TODO{}
+	}
+
+	fields := &ast.List{Items: []ast.Node{}}
+
+	if star.Table != "" {
+		fields.Items = append(fields.Items, &ast.String{Str: identifier(star.Table)})
+	}
+	fields.Items = append(fields.Items, &ast.A_Star{})
+
+	return &ast.ColumnRef{
+		Fields:   fields,
+		Location: int(star.Pos().Offset),
+	}
+}
+
+// convertTableIdentifier converts a table identifier (used in expressions)
+func (c *cc) convertTableIdentifier(ti *chast.TableIdentifier) ast.Node {
+	return c.convertTableIdentifierExpr(ti)
+}
+
+// convertAliasedExpr converts an aliased expression
+func (c *cc) convertAliasedExpr(ae *chast.AliasedExpr) ast.Node {
+	if ae == nil {
+		return &ast.TODO{}
+	}
+	return c.convertExpr(ae.Expr)
+}
+
+// convertBetweenExpr converts a BETWEEN expression
+func (c *cc) convertBetweenExpr(be *chast.BetweenExpr) ast.Node {
+	if be == nil {
+		return &ast.TODO{}
+	}
+
+	opName := "BETWEEN"
+	if be.Not {
+		opName = "NOT BETWEEN"
+	}
+
+	return &ast.A_Expr{
+		Kind:  ast.A_Expr_Kind(0),
+		Name:  &ast.List{Items: []ast.Node{&ast.String{Str: opName}}},
+		Lexpr: c.convertExpr(be.Expr),
+		Rexpr: &ast.List{
+			Items: []ast.Node{
+				c.convertExpr(be.Low),
+				c.convertExpr(be.High),
+			},
+		},
+		Location: int(be.Pos().Offset),
+	}
+}
+
+// convertInExpr converts an IN expression
+func (c *cc) convertInExpr(ie *chast.InExpr) ast.Node {
+	if ie == nil {
+		return &ast.TODO{}
+	}
+
+	opName := "IN"
+	if ie.Not {
+		opName = "NOT IN"
+	}
+
+	var rexpr ast.Node
+	if ie.Query != nil {
+		rexpr = c.convert(ie.Query)
+	} else if len(ie.List) > 0 {
+		list := &ast.List{Items: []ast.Node{}}
+		for _, item := range ie.List {
+			list.Items = append(list.Items, c.convertExpr(item))
+		}
+		rexpr = list
+	}
+
+	return &ast.A_Expr{
+		Kind:     ast.A_Expr_Kind(0),
+		Name:     &ast.List{Items: []ast.Node{&ast.String{Str: opName}}},
+		Lexpr:    c.convertExpr(ie.Expr),
+		Rexpr:    rexpr,
+		Location: int(ie.Pos().Offset),
+	}
+}
+
+// convertLikeExpr converts a LIKE/ILIKE expression
+func (c *cc) convertLikeExpr(le *chast.LikeExpr) ast.Node {
+	if le == nil {
+		return &ast.TODO{}
+	}
+
+	opName := "LIKE"
+	if le.CaseInsensitive {
+		opName = "ILIKE"
+	}
+	if le.Not {
+		opName = "NOT " + opName
+	}
+
+	return &ast.A_Expr{
+		Kind:     ast.A_Expr_Kind(0),
+		Name:     &ast.List{Items: []ast.Node{&ast.String{Str: opName}}},
+		Lexpr:    c.convertExpr(le.Expr),
+		Rexpr:    c.convertExpr(le.Pattern),
+		Location: int(le.Pos().Offset),
+	}
+}
+
+// convertIntervalExpr converts an INTERVAL expression
+func (c *cc) convertIntervalExpr(ie *chast.IntervalExpr) ast.Node {
+	if ie == nil {
+		return &ast.TODO{}
+	}
+
+	return &ast.TypeCast{
+		Arg: c.convertExpr(ie.Value),
+		TypeName: &ast.TypeName{
+			Name: "interval",
+		},
+		Location: int(ie.Pos().Offset),
+	}
+}
+
+// convertExtractExpr converts an EXTRACT expression
+func (c *cc) convertExtractExpr(ee *chast.ExtractExpr) ast.Node {
+	if ee == nil {
+		return &ast.TODO{}
+	}
+
+	return &ast.FuncCall{
+		Func: &ast.FuncName{Name: "date_part"},
+		Args: &ast.List{
+			Items: []ast.Node{
+				&ast.A_Const{Val: &ast.String{Str: strings.ToLower(ee.Field)}},
+				c.convertExpr(ee.From),
+			},
+		},
+		Location: int(ee.Pos().Offset),
+	}
+}
+
+// convertLambda converts a lambda expression
+func (c *cc) convertLambda(lambda *chast.Lambda) ast.Node {
+	if lambda == nil {
+		return &ast.TODO{}
+	}
+	// Lambda expressions are ClickHouse-specific; return the body expression
+	return c.convertExpr(lambda.Body)
+}
+
+// convertWithElement converts a WITH element (CTE)
+func (c *cc) convertWithElement(we *chast.WithElement) ast.Node {
+	if we == nil {
+		return &ast.TODO{}
+	}
+
+	cteName := identifier(we.Name)
+
+	var cteQuery ast.Node
+	if subq, ok := we.Query.(*chast.Subquery); ok {
+		cteQuery = c.convert(subq.Query)
+	} else {
+		cteQuery = c.convertExpr(we.Query)
+	}
+
+	return &ast.CommonTableExpr{
+		Ctename:  &cteName,
+		Ctequery: cteQuery,
+	}
+}
+
+// convertColumnsMatcher converts COLUMNS(...) expression
+func (c *cc) convertColumnsMatcher(cm *chast.ColumnsMatcher) ast.Node {
+	if cm == nil {
+		return &ast.TODO{}
+	}
+
+	// COLUMNS matcher is ClickHouse-specific; approximate with *
+	return &ast.ColumnRef{
+		Fields: &ast.List{Items: []ast.Node{&ast.A_Star{}}},
+	}
+}
+
+// ============================================================================
+// Statement Converters
+// ============================================================================
+
+// convertInsertQuery converts an INSERT statement
+func (c *cc) convertInsertQuery(stmt *chast.InsertQuery) ast.Node {
+	if stmt == nil {
+		return &ast.TODO{}
+	}
+
+	var schema, table *string
+	if stmt.Database != "" {
+		dbName := identifier(stmt.Database)
+		schema = &dbName
+	}
+	if stmt.Table != "" {
+		tableName := identifier(stmt.Table)
+		table = &tableName
+	}
+
+	insert := &ast.InsertStmt{
+		Relation: &ast.RangeVar{
+			Schemaname: schema,
+			Relname:    table,
+		},
+		Cols:          c.convertInsertColumns(stmt.Columns),
+		ReturningList: &ast.List{},
+	}
+
+	// Handle VALUES
+	if len(stmt.Values) > 0 {
+		insert.SelectStmt = &ast.SelectStmt{
+			FromClause:  &ast.List{},
+			TargetList:  &ast.List{},
+			ValuesLists: c.convertInsertValues(stmt.Values),
 		}
 	}
 
-	// Wrap the function call in a window context
-	if funcCall, ok := funcCall.(*ast.FuncCall); ok {
-		funcCall.Over = overClause
-		return funcCall
+	// Handle INSERT ... SELECT
+	if stmt.Select != nil {
+		insert.SelectStmt = c.convert(stmt.Select)
 	}
 
-	return funcCall
+	return insert
 }
 
-// convertWindowDef converts window definition
-func (c *cc) convertWindowDef(winDef *chparser.WindowExpr) *ast.WindowDef {
-	if winDef == nil {
+// convertInsertColumns converts INSERT column list
+func (c *cc) convertInsertColumns(cols []*chast.Identifier) *ast.List {
+	list := &ast.List{Items: []ast.Node{}}
+	for _, col := range cols {
+		if col != nil && len(col.Parts) > 0 {
+			colName := identifier(col.Parts[len(col.Parts)-1])
+			list.Items = append(list.Items, &ast.ResTarget{
+				Name: &colName,
+				Val: &ast.ColumnRef{
+					Fields: &ast.List{Items: []ast.Node{&ast.String{Str: colName}}},
+				},
+			})
+		}
+	}
+	return list
+}
+
+// convertInsertValues converts INSERT VALUES
+func (c *cc) convertInsertValues(values [][]chast.Expression) *ast.List {
+	list := &ast.List{Items: []ast.Node{}}
+	for _, row := range values {
+		inner := &ast.List{Items: []ast.Node{}}
+		for _, val := range row {
+			inner.Items = append(inner.Items, c.convertExpr(val))
+		}
+		list.Items = append(list.Items, inner)
+	}
+	return list
+}
+
+// convertCreateQuery converts CREATE statements
+func (c *cc) convertCreateQuery(stmt *chast.CreateQuery) ast.Node {
+	if stmt == nil {
+		return &ast.TODO{}
+	}
+
+	// Handle CREATE DATABASE
+	if stmt.CreateDatabase {
+		var schemaName string
+		if stmt.Database != "" {
+			schemaName = identifier(stmt.Database)
+		}
+		return &ast.CreateSchemaStmt{
+			Name:        &schemaName,
+			IfNotExists: stmt.IfNotExists,
+		}
+	}
+
+	// Handle CREATE TABLE
+	if stmt.Table != "" {
+		tableName := &ast.TableName{}
+		if stmt.Database != "" {
+			tableName.Schema = identifier(stmt.Database)
+		}
+		tableName.Name = identifier(stmt.Table)
+
+		createStmt := &ast.CreateTableStmt{
+			Name:        tableName,
+			IfNotExists: stmt.IfNotExists,
+		}
+
+		// Convert columns
+		if len(stmt.Columns) > 0 {
+			cols := []*ast.ColumnDef{}
+			for _, col := range stmt.Columns {
+				if colDef := c.convertColumnDeclaration(col); colDef != nil {
+					cols = append(cols, colDef)
+				}
+			}
+			createStmt.Cols = cols
+		}
+
+		return createStmt
+	}
+
+	// Handle CREATE VIEW / MATERIALIZED VIEW
+	if stmt.View != "" {
+		viewName := &ast.TableName{}
+		if stmt.Database != "" {
+			viewName.Schema = identifier(stmt.Database)
+		}
+		viewName.Name = identifier(stmt.View)
+
+		// For materialized views, treat them like tables for schema purposes
+		if stmt.Materialized {
+			createStmt := &ast.CreateTableStmt{
+				Name:        viewName,
+				IfNotExists: stmt.IfNotExists,
+			}
+
+			// Use explicit columns if provided
+			if len(stmt.Columns) > 0 {
+				cols := []*ast.ColumnDef{}
+				for _, col := range stmt.Columns {
+					if colDef := c.convertColumnDeclaration(col); colDef != nil {
+						cols = append(cols, colDef)
+					}
+				}
+				createStmt.Cols = cols
+			}
+
+			return createStmt
+		}
+
+		// Regular views - not yet supported
+		return &ast.TODO{}
+	}
+
+	return &ast.TODO{}
+}
+
+// convertColumnDeclaration converts a column declaration
+func (c *cc) convertColumnDeclaration(col *chast.ColumnDeclaration) *ast.ColumnDef {
+	if col == nil {
 		return nil
 	}
 
-	windowDef := &ast.WindowDef{
-		Location: int(winDef.Pos()),
+	var typeName *ast.TypeName
+	if col.Type != nil {
+		typeName = c.convertDataType(col.Type)
 	}
 
-	// Convert PARTITION BY
-	if winDef.PartitionBy != nil && winDef.PartitionBy.Expr != nil {
-		windowDef.PartitionClause = &ast.List{Items: []ast.Node{}}
-		windowDef.PartitionClause.Items = append(windowDef.PartitionClause.Items, c.convert(winDef.PartitionBy.Expr))
+	// Determine nullability
+	isNotNull := true
+	if col.Nullable != nil && *col.Nullable {
+		isNotNull = false
 	}
 
-	// Convert ORDER BY
-	if winDef.OrderBy != nil {
-		windowDef.OrderClause = c.convertOrderByClause(winDef.OrderBy)
-	}
-
-	return windowDef
-}
-
-// convertIsNullExpr converts IS NULL expressions
-func (c *cc) convertIsNullExpr(isNull *chparser.IsNullExpr) ast.Node {
-	if isNull == nil {
-		return &ast.TODO{}
-	}
-
-	return &ast.NullTest{
-		Arg:          c.convert(isNull.Expr),
-		Nulltesttype: ast.NullTestType(0), // IS_NULL = 0
-		Location:     int(isNull.Pos()),
+	return &ast.ColumnDef{
+		Colname:   identifier(col.Name),
+		TypeName:  typeName,
+		IsNotNull: isNotNull,
 	}
 }
 
-// convertIsNotNullExpr converts IS NOT NULL expressions
-func (c *cc) convertIsNotNullExpr(isNotNull *chparser.IsNotNullExpr) ast.Node {
-	if isNotNull == nil {
-		return &ast.TODO{}
-	}
-
-	return &ast.NullTest{
-		Arg:          c.convert(isNotNull.Expr),
-		Nulltesttype: ast.NullTestType(1), // IS_NOT_NULL = 1
-		Location:     int(isNotNull.Pos()),
-	}
+// convertAlterQuery converts ALTER statements
+func (c *cc) convertAlterQuery(stmt *chast.AlterQuery) ast.Node {
+	return &ast.TODO{}
 }
 
-// convertUnaryExpr converts unary expressions (like NOT, negation)
-func (c *cc) convertUnaryExpr(unary *chparser.UnaryExpr) ast.Node {
-	if unary == nil {
-		return &ast.TODO{}
-	}
-
-	// Kind is a TokenKind (string)
-	kindStr := string(unary.Kind)
-
-	return &ast.A_Expr{
-		Kind: ast.A_Expr_Kind(1), // AEXPR_OP_ANY or AEXPR_OP
-		Name: &ast.List{
-			Items: []ast.Node{
-				&ast.String{Str: kindStr},
-			},
-		},
-		Rexpr:    c.convert(unary.Expr),
-		Location: int(unary.Pos()),
-	}
+// convertDropQuery converts DROP statements
+func (c *cc) convertDropQuery(stmt *chast.DropQuery) ast.Node {
+	return &ast.TODO{}
 }
 
-// convertMapLiteral converts map/dictionary literals
-func (c *cc) convertMapLiteral(mapLit *chparser.MapLiteral) ast.Node {
-	if mapLit == nil {
-		return &ast.TODO{}
-	}
-
-	// ClickHouse uses map literals like {'key': value, 'key2': value2}
-	// Convert to a list of key-value pairs
-	items := &ast.List{Items: []ast.Node{}}
-
-	for _, kv := range mapLit.KeyValues {
-		// Key is a StringLiteral value, need to convert it to a pointer
-		keyLit := &kv.Key
-		// Add key
-		items.Items = append(items.Items, c.convert(keyLit))
-		// Add value
-		if kv.Value != nil {
-			items.Items = append(items.Items, c.convert(kv.Value))
-		}
-	}
-
-	// Return as a generic constant list (maps aren't directly supported in sqlc AST)
-	return &ast.A_Const{
-		Val:      items,
-		Location: int(mapLit.Pos()),
-	}
+// convertTruncateQuery converts TRUNCATE statements
+func (c *cc) convertTruncateQuery(stmt *chast.TruncateQuery) ast.Node {
+	return &ast.TODO{}
 }
 
-// convertParamExprList converts a parenthesized expression list to its content
-// ParamExprList represents (expr1, expr2, ...) or (expr)
-// We convert it by extracting and converting the items
-func (c *cc) convertParamExprList(paramList *chparser.ParamExprList) ast.Node {
-	if paramList == nil || paramList.Items == nil {
-		return &ast.TODO{}
-	}
+// convertOptimizeQuery converts OPTIMIZE statements
+func (c *cc) convertOptimizeQuery(stmt *chast.OptimizeQuery) ast.Node {
+	return &ast.TODO{}
+}
 
-	// If there's only one item, return that directly (unwrap the parens)
-	if len(paramList.Items.Items) == 1 {
-		return c.convert(paramList.Items.Items[0])
-	}
+// convertDescribeQuery converts DESCRIBE statements
+func (c *cc) convertDescribeQuery(stmt *chast.DescribeQuery) ast.Node {
+	return &ast.TODO{}
+}
 
-	// If there are multiple items, convert them all and wrap in a list
-	// This shouldn't normally happen in a WHERE clause, but handle it just in case
-	items := &ast.List{Items: []ast.Node{}}
-	for _, item := range paramList.Items.Items {
-		if colExpr, ok := item.(*chparser.ColumnExpr); ok {
-			items.Items = append(items.Items, c.convert(colExpr.Expr))
-		} else {
-			items.Items = append(items.Items, c.convert(item))
-		}
-	}
-	return items
+// convertExplainQuery converts EXPLAIN statements
+func (c *cc) convertExplainQuery(stmt *chast.ExplainQuery) ast.Node {
+	return &ast.TODO{}
+}
+
+// convertShowQuery converts SHOW statements
+func (c *cc) convertShowQuery(stmt *chast.ShowQuery) ast.Node {
+	return &ast.TODO{}
 }
 
 // mergeArrayJoinIntoFrom integrates ARRAY JOIN into the FROM clause as a special join
 // ClickHouse's ARRAY JOIN is unique - it "unfolds" arrays into rows
 // We represent it as a cross join with special handling
-func (c *cc) mergeArrayJoinIntoFrom(fromClause *ast.List, arrayJoin *chparser.ArrayJoinClause) *ast.List {
+func (c *cc) mergeArrayJoinIntoFrom(fromClause *ast.List, arrayJoin *chast.ArrayJoinClause) *ast.List {
 	if fromClause == nil {
 		fromClause = &ast.List{Items: []ast.Node{}}
 	}
 
 	// Convert the ARRAY JOIN expression to a join node
-	arrayJoinNode := c.convertArrayJoinClause(arrayJoin)
+	arrayJoinNode := c.convertArrayJoinClauseNew(arrayJoin)
 
 	// Add the ARRAY JOIN to the FROM clause
 	if arrayJoinNode != nil {
@@ -2064,89 +1503,74 @@ func (c *cc) mergeArrayJoinIntoFrom(fromClause *ast.List, arrayJoin *chparser.Ar
 	return fromClause
 }
 
-// convertArrayJoinClause converts ClickHouse ARRAY JOIN to sqlc AST
+// convertArrayJoinClauseNew converts ClickHouse ARRAY JOIN to sqlc AST
 // ARRAY JOIN unfolds arrays into rows - we represent it as a RangeSubselect (derived table)
 // This creates a synthetic SELECT that the compiler can understand without special handling
-func (c *cc) convertArrayJoinClause(arrayJoin *chparser.ArrayJoinClause) ast.Node {
-	if arrayJoin == nil {
+func (c *cc) convertArrayJoinClauseNew(arrayJoin *chast.ArrayJoinClause) ast.Node {
+	if arrayJoin == nil || len(arrayJoin.Columns) == 0 {
 		return nil
 	}
 
-	// The Expr field contains the array expression(s) to unfold
-	// It can be:
-	// - A single column reference (e.g., "tags")
-	// - A list of expressions with aliases (e.g., "ParsedParams AS pp" or "a AS x, b AS y")
-
-	// Check if it's a ColumnExprList (multiple array expressions)
-	if exprList, ok := arrayJoin.Expr.(*chparser.ColumnExprList); ok && len(exprList.Items) > 0 {
-		// Multiple array expressions - create synthetic SELECT for each
-		colnames := c.collectArrayJoinColnames(exprList.Items)
-		if len(colnames) == 0 {
-			return nil
-		}
-		return c.createArrayJoinSubquery(colnames)
-	}
-
-	// Single expression
-	colnames := c.extractArrayJoinColname(arrayJoin.Expr)
-	if colnames == nil {
-		return nil
-	}
-	return c.createArrayJoinSubquery([]ast.Node{colnames})
-}
-
-// collectArrayJoinColnames extracts all column names from ARRAY JOIN expressions
-// Only adds non-nil colnames to the returned list
-func (c *cc) collectArrayJoinColnames(items []chparser.Expr) []ast.Node {
+	// Extract column names from the ARRAY JOIN columns
 	var colnames []ast.Node
-	for _, expr := range items {
-		colname := c.extractArrayJoinColname(expr)
-		// Only add non-nil colnames
+	for _, col := range arrayJoin.Columns {
+		colname := c.extractArrayJoinColnameNew(col)
 		if colname != nil {
 			colnames = append(colnames, colname)
 		}
 	}
-	return colnames
+
+	if len(colnames) == 0 {
+		return nil
+	}
+
+	return c.createArrayJoinSubquery(colnames)
 }
 
-// extractArrayJoinColname extracts the column name from an ARRAY JOIN item
+// extractArrayJoinColnameNew extracts the column name from an ARRAY JOIN expression
 // Returns a String AST node representing the column name
-func (c *cc) extractArrayJoinColname(expr chparser.Expr) ast.Node {
+func (c *cc) extractArrayJoinColnameNew(expr chast.Expression) ast.Node {
 	if expr == nil {
 		return nil
 	}
 
-	// Handle ColumnExpr (most common case)
-	if colExpr, ok := expr.(*chparser.ColumnExpr); ok {
-		if colExpr.Alias != nil {
-			// Use the explicit alias
-			return &ast.String{Str: identifier(colExpr.Alias.Name)}
+	// Handle Identifier with Alias (new parser structure)
+	if ident, ok := expr.(*chast.Identifier); ok {
+		if ident.Alias != "" {
+			return &ast.String{Str: identifier(ident.Alias)}
 		}
-		// Extract name from the expression itself
-		if colExpr.Expr != nil {
-			return c.extractNameFromExpr(colExpr.Expr)
+		if len(ident.Parts) > 0 {
+			lastName := ident.Parts[len(ident.Parts)-1]
+			return &ast.String{Str: identifier(lastName)}
 		}
 	}
 
-	// Handle other expression types
-	return c.extractNameFromExpr(expr)
+	// Handle aliased expressions (fallback)
+	if aliased, ok := expr.(*chast.AliasedExpr); ok {
+		if aliased.Alias != "" {
+			return &ast.String{Str: identifier(aliased.Alias)}
+		}
+		return c.extractNameFromExprNew(aliased.Expr)
+	}
+
+	return c.extractNameFromExprNew(expr)
 }
 
-// extractNameFromExpr extracts a name from an arbitrary expression
-func (c *cc) extractNameFromExpr(expr chparser.Expr) ast.Node {
+// extractNameFromExprNew extracts a name from an arbitrary expression
+func (c *cc) extractNameFromExprNew(expr chast.Expression) ast.Node {
 	if expr == nil {
 		return nil
 	}
 
-	// Path expression (e.g., u.tags)
-	if path, ok := expr.(*chparser.Path); ok && len(path.Fields) > 0 {
-		lastName := path.Fields[len(path.Fields)-1].Name
-		return &ast.String{Str: identifier(lastName)}
-	}
-
-	// Simple identifier
-	if ident, ok := expr.(*chparser.Ident); ok {
-		return &ast.String{Str: identifier(ident.Name)}
+	// Identifier with parts (e.g., u.tags)
+	if ident, ok := expr.(*chast.Identifier); ok {
+		if ident.Alias != "" {
+			return &ast.String{Str: identifier(ident.Alias)}
+		}
+		if len(ident.Parts) > 0 {
+			lastName := ident.Parts[len(ident.Parts)-1]
+			return &ast.String{Str: identifier(lastName)}
+		}
 	}
 
 	return nil
@@ -2205,226 +1629,118 @@ func (c *cc) createArrayJoinSubquery(colnames []ast.Node) ast.Node {
 	}
 }
 
-// convertArrayJoinItemToFunc converts a single ARRAY JOIN item to a FuncCall and optional colnames
-// Returns the FuncCall and a list of column name nodes (StringNodes) for the alias(es)
-func (c *cc) convertArrayJoinItemToFunc(expr chparser.Expr) (*ast.FuncCall, []ast.Node) {
-	if expr == nil {
-		return nil, nil
+// mapClickHouseType maps ClickHouse types to PostgreSQL-compatible types
+func mapClickHouseType(chType string) string {
+	// Normalize type name to lowercase for comparison
+	typeLower := strings.ToLower(strings.TrimSpace(chType))
+
+	// Handle Nullable wrapper
+	if strings.HasPrefix(typeLower, "nullable(") && strings.HasSuffix(typeLower, ")") {
+		inner := chType[9 : len(chType)-1]
+		return mapClickHouseType(inner)
 	}
 
-	var arrayExpr ast.Node
-	var colnames []ast.Node
+	// Handle LowCardinality wrapper
+	if strings.HasPrefix(typeLower, "lowcardinality(") && strings.HasSuffix(typeLower, ")") {
+		inner := chType[15 : len(chType)-1]
+		return mapClickHouseType(inner)
+	}
 
-	// Handle ColumnExpr (which can have an alias) - this is what ARRAY JOIN produces
-	if colExpr, ok := expr.(*chparser.ColumnExpr); ok {
-		// Extract the expression and alias
-		arrayExpr = c.convert(colExpr.Expr)
+	// Handle Array types
+	if strings.HasPrefix(typeLower, "array(") && strings.HasSuffix(typeLower, ")") {
+		inner := chType[6 : len(chType)-1]
+		return mapClickHouseType(inner) + "[]"
+	}
 
-		if colExpr.Alias != nil {
-			columnName := identifier(colExpr.Alias.Name)
-			colnames = append(colnames, &ast.String{Str: columnName})
+	// Map common ClickHouse types to PostgreSQL types
+	switch typeLower {
+	// Integer types
+	case "int8", "tinyint":
+		return "smallint"
+	case "int16", "smallint":
+		return "smallint"
+	case "int32", "int", "integer":
+		return "integer"
+	case "int64", "bigint":
+		return "bigint"
+	case "int128", "int256":
+		return "numeric"
+	case "uint8":
+		return "smallint"
+	case "uint16":
+		return "integer"
+	case "uint32":
+		return "bigint"
+	case "uint64", "uint128", "uint256":
+		return "numeric"
+
+	// Float types
+	case "float32", "float":
+		return "real"
+	case "float64", "double":
+		return "double precision"
+
+	// Decimal types
+	case "decimal", "decimal32", "decimal64", "decimal128", "decimal256":
+		return "numeric"
+
+	// String types
+	case "string", "fixedstring":
+		return "text"
+
+	// Date/Time types
+	case "date", "date32":
+		return "date"
+	case "datetime", "datetime64":
+		return "timestamp"
+
+	// Boolean
+	case "bool", "boolean":
+		return "boolean"
+
+	// UUID
+	case "uuid":
+		return "uuid"
+
+	// JSON
+	case "json", "object":
+		return "jsonb"
+
+	// IP addresses
+	case "ipv4", "ipv6":
+		return "inet"
+
+	// Geo types
+	case "point":
+		return "point"
+
+	// Enum types (map to text)
+	case "enum8", "enum16":
+		return "text"
+
+	default:
+		// Handle parameterized types like Decimal(10,2), FixedString(32), etc.
+		if strings.HasPrefix(typeLower, "decimal") ||
+			strings.HasPrefix(typeLower, "fixedstring") ||
+			strings.HasPrefix(typeLower, "enum8") ||
+			strings.HasPrefix(typeLower, "enum16") ||
+			strings.HasPrefix(typeLower, "datetime64") {
+			// Extract base type
+			if strings.HasPrefix(typeLower, "decimal") {
+				return "numeric"
+			}
+			if strings.HasPrefix(typeLower, "fixedstring") {
+				return "text"
+			}
+			if strings.HasPrefix(typeLower, "enum") {
+				return "text"
+			}
+			if strings.HasPrefix(typeLower, "datetime64") {
+				return "timestamp"
+			}
 		}
-	} else if selectItem, ok := expr.(*chparser.SelectItem); ok {
-		// Also handle SelectItem for compatibility
-		arrayExpr = c.convert(selectItem.Expr)
 
-		if selectItem.Alias != nil {
-			columnName := identifier(selectItem.Alias.Name)
-			colnames = append(colnames, &ast.String{Str: columnName})
-		}
-	} else {
-		// Direct column reference without alias
-		arrayExpr = c.convert(expr)
+		// Default: return as-is for unknown types
+		return chType
 	}
-
-	if arrayExpr == nil {
-		return nil, nil
-	}
-
-	// Create a function call representing the array unnesting
-	// We use a special function name "arrayjoin" to indicate this is an ARRAY JOIN
-	funcCall := &ast.FuncCall{
-		Func: &ast.FuncName{
-			Name: "arrayjoin",
-		},
-		Args: &ast.List{
-			Items: []ast.Node{arrayExpr},
-		},
-	}
-
-	return funcCall, colnames
-}
-
-// convertIndexOperation converts array/tuple indexing like arr[1] or tuple[2]
-func (c *cc) convertIndexOperation(idxOp *chparser.IndexOperation) ast.Node {
-	if idxOp == nil {
-		return &ast.TODO{}
-	}
-
-	// Convert the index expression
-	idx := c.convert(idxOp.Index)
-
-	// Create an A_Indices node representing array/tuple indexing
-	// IsSlice is false for single-element access like arr[1]
-	// It would be true for range access like arr[1:5] (if supported)
-	return &ast.A_Indices{
-		IsSlice: false,
-		Lidx:    idx,
-		Uidx:    nil, // No upper index for single-element access
-	}
-}
-
-// convertArrayParamList converts array literals like [1, 2, 3] or ['a', 'b']
-func (c *cc) convertArrayParamList(arrList *chparser.ArrayParamList) ast.Node {
-	if arrList == nil || arrList.Items == nil {
-		return &ast.TODO{}
-	}
-
-	// Convert each item in the array
-	items := &ast.List{Items: []ast.Node{}}
-	for _, item := range arrList.Items.Items {
-		// Each item is a ColumnExpr, extract the underlying expression
-		converted := c.convert(item)
-		items.Items = append(items.Items, converted)
-	}
-
-	// Return an A_ArrayExpr representing the array literal
-	return &ast.A_ArrayExpr{
-		Elements: items,
-		Location: int(arrList.Pos()),
-	}
-}
-
-// convertTableFunctionExpr converts table functions like SELECT * FROM numbers(10)
-// These are ClickHouse-specific functions that return table-like results
-func (c *cc) convertTableFunctionExpr(tfn *chparser.TableFunctionExpr) ast.Node {
-	if tfn == nil {
-		return &ast.TODO{}
-	}
-
-	// TableFunctionExpr has a Name (which is an Expr) and Args (TableArgListExpr)
-	// We convert it to a RangeFunction to represent a function in FROM clause context
-
-	// Get the function name by converting the Name expression
-	// Usually it's a simple Ident, but could be more complex
-	var funcName string
-	if tfn.Name != nil {
-		if ident, ok := tfn.Name.(*chparser.Ident); ok {
-			funcName = identifier(ident.Name)
-		} else {
-			funcName = "table_function"
-		}
-	} else {
-		funcName = "unknown"
-	}
-
-	// Convert arguments if present
-	args := &ast.List{Items: []ast.Node{}}
-	if tfn.Args != nil && tfn.Args.Args != nil {
-		for _, arg := range tfn.Args.Args {
-			args.Items = append(args.Items, c.convert(arg))
-		}
-	}
-
-	// Create a FuncCall representing the table function
-	funcCall := &ast.FuncCall{
-		Func: &ast.FuncName{
-			Name: funcName,
-		},
-		Args: args,
-	}
-
-	// Wrap in a RangeFunction to represent it in FROM clause context
-	return &ast.RangeFunction{
-		Functions: &ast.List{
-			Items: []ast.Node{funcCall},
-		},
-	}
-}
-
-// convertTernaryOperation converts ternary conditional expressions
-// These are similar to CASE expressions but use a different structure
-func (c *cc) convertTernaryOperation(ternary *chparser.TernaryOperation) ast.Node {
-	if ternary == nil {
-		return &ast.TODO{}
-	}
-
-	// Convert to a CaseExpr structure for consistency with sqlc AST
-	// A ternary operation is: condition ? true_expr : false_expr
-	// This maps to: CASE WHEN condition THEN true_expr ELSE false_expr END
-
-	// Convert the condition and expressions
-	condition := c.convert(ternary.Condition)
-	trueExpr := c.convert(ternary.TrueExpr)
-	falseExpr := c.convert(ternary.FalseExpr)
-
-	return &ast.CaseExpr{
-		Arg: nil, // No CASE expr, just WHEN conditions
-		Args: &ast.List{
-			Items: []ast.Node{
-				condition,
-				trueExpr,
-			},
-		},
-		Defresult: falseExpr, // ELSE clause
-		Location:  int(ternary.Pos()),
-	}
-}
-
-// convertCreateView converts CREATE VIEW statements
-// ClickHouse views are similar to other SQL databases but may have specific features
-func (c *cc) convertCreateView(view *chparser.CreateView) ast.Node {
-	if view == nil {
-		return &ast.TODO{}
-	}
-
-	// Extract view name from TableIdentifier
-	var viewName string
-	if view.Name != nil {
-		if view.Name.Table != nil {
-			viewName = identifier(view.Name.Table.Name)
-		}
-	}
-
-	// Convert the SELECT query from SubQuery
-	var selectStmt ast.Node
-	if view.SubQuery != nil && view.SubQuery.Select != nil {
-		selectStmt = c.convert(view.SubQuery.Select)
-	}
-
-	// For now, return a TODO since sqlc AST doesn't have a specific View representation
-	// The SelectStmt is converted for reference
-	_ = selectStmt
-	_ = viewName
-
-	return &ast.TODO{}
-}
-
-// convertCreateMaterializedView converts CREATE MATERIALIZED VIEW statements
-// These are ClickHouse-specific materialized views
-func (c *cc) convertCreateMaterializedView(matView *chparser.CreateMaterializedView) ast.Node {
-	if matView == nil {
-		return &ast.TODO{}
-	}
-
-	// Extract view name from TableIdentifier
-	var viewName string
-	if matView.Name != nil {
-		if matView.Name.Table != nil {
-			viewName = identifier(matView.Name.Table.Name)
-		}
-	}
-
-	// Convert the SELECT query from SubQuery
-	var selectStmt ast.Node
-	if matView.SubQuery != nil && matView.SubQuery.Select != nil {
-		selectStmt = c.convert(matView.SubQuery.Select)
-	}
-
-	// For now, return a TODO since sqlc AST doesn't have a specific MaterializedView representation
-	// The SelectStmt is converted for reference
-	_ = selectStmt
-	_ = viewName
-
-	return &ast.TODO{}
 }

@@ -26,8 +26,8 @@ func TypeResolver(call *ast.FuncCall, fun *catalog.Function, resolve func(n ast.
 			// Create a new type name based on the column's type
 			// We need to "unwrap" the array.
 			typeName := col.Type.Name
-			if strings.HasSuffix(typeName, "[]") {
-				typeName = strings.TrimSuffix(typeName, "[]")
+			if before, ok := strings.CutSuffix(typeName, "[]"); ok {
+				typeName = before
 			}
 			return &ast.TypeName{
 				Name: typeName,
